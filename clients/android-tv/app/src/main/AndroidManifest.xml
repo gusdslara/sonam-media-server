@@ -6,5 +6,6 @@
     <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
     </activity>
+    <meta-data android:name="pro.gustavolara.apps.APP_ID" android:value="sonam-tv" />
   </application>
 </manifest>

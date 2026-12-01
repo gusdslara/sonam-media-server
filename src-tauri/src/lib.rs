@@ -1,8 +1,17 @@
+#[cfg(desktop)]
+mod auto_update;
+
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // Auto-update from apps.gustavolara.pro (auto_update.rs, endpoint in tauri.conf.json)
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+
+    builder
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             // Installs from before the rename kept their library under the old
@@ -44,6 +53,8 @@ pub fn run() {
             .inner_size(1320.0, 880.0)
             .min_inner_size(360.0, 640.0)
             .build()?;
+            #[cfg(desktop)]
+            auto_update::start(app.handle().clone());
             Ok(())
         })
         .run(tauri::generate_context!())

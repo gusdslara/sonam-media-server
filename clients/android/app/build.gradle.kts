@@ -36,3 +36,6 @@ val checkRust by tasks.registering {
     }
 }
 tasks.named("preBuild") { dependsOn(checkRust) }
+
+// Atualização automática por apps.gustavolara.pro (módulo vendorizado ../gl-updater)
+dependencies { implementation(project(":gl-updater")) }

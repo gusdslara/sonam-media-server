@@ -26,6 +26,18 @@
       "icons/icon.ico"
     ],
     "shortDescription": "Sua biblioteca pessoal de mídia, inteiramente local",
-    "category": "Entertainment"
+    "category": "Entertainment",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ1OTYzNEM0RjIwRjk0RDgKUldUWWxBL3l4RFNXMVhncXJDYlU1Mm5hY0xtVSt1a20xMU5IbDhRT2pUMWllRmM4YTFuWkg0S1cK",
+      "endpoints": [
+        "https://apps.gustavolara.pro/v1/sonam/tauri.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

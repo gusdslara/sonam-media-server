@@ -15,7 +15,13 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 sonam-server = { path = "../server" }
 tokio = { version = "1", features = ["full"] }
+# usado pelo código que tauri::generate_context! gera para plugins.updater (tauri.conf.json)
+serde_json = "1"
 
 [profile.dev]
 debug = 0
 incremental = false
+
+# Auto-update from apps.gustavolara.pro (desktop only; checked from Rust in src/auto_update.rs)
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
