@@ -1,6 +1,26 @@
+import java.util.Properties
+
 plugins { id("com.android.application") }
 
 android {
+    // Release: chave estável fora do repo (SONAM_SIGNING_PROPERTIES ou ~/dev/keystores/sonam-android/release.properties),
+    // exigida pela atualização automática (apps.gustavolara.pro só aceita a mesma assinatura).
+    val sonamSigning = Properties().apply {
+        val f = file(System.getenv("SONAM_SIGNING_PROPERTIES") ?: "${System.getProperty("user.home")}/dev/keystores/sonam-android/release.properties")
+        if (f.isFile) f.inputStream().use { load(it) }
+    }
+    signingConfigs {
+        if (sonamSigning.getProperty("storeFile") != null) create("release") {
+            storeFile = file(sonamSigning.getProperty("storeFile"))
+            storePassword = sonamSigning.getProperty("storePassword")
+            keyAlias = sonamSigning.getProperty("keyAlias")
+            keyPassword = sonamSigning.getProperty("keyPassword")
+        }
+    }
+    buildTypes {
+        getByName("release") { signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug") }
+    }
+
     namespace = "org.sonam.server"
     compileSdk = 36
     defaultConfig {
