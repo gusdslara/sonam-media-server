@@ -9,7 +9,9 @@ pub fn run() {
 
     // Auto-update from apps.gustavolara.pro (auto_update.rs, endpoint in tauri.conf.json)
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
 
     builder
         .setup(|app| {

@@ -1,6 +1,6 @@
 [package]
 name = "sonam"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "AGPL-3.0-only"
 
@@ -25,3 +25,5 @@ incremental = false
 # Auto-update from apps.gustavolara.pro (desktop only; checked from Rust in src/auto_update.rs)
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
+tauri-plugin-dialog = "2"
+sys-locale = "0.3"
