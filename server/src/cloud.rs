@@ -11,25 +11,25 @@
 //!   copy was verified by MD5; the library row stays (`media.cloud_only`) and is
 //!   played straight from Drive through this server.
 use crate::{
-    admin, authenticate, bad, drive, error, id, now, set_setting, setting, visible, ApiResult,
-    AppState, User,
+    ApiResult, AppState, User, admin, authenticate, bad, drive, error, id, now, set_setting,
+    setting, visible,
 };
 use axum::{
+    Json,
     body::Body,
     extract::{Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    Json,
 };
 use md5::{Digest, Md5};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -79,36 +79,6 @@ struct Job {
     finished: Option<i64>,
     summary: String,
     cancelled: bool,
-}
-
-pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
-    let has = db
-        .prepare("SELECT 1 FROM pragma_table_info('media') WHERE name='cloud_only'")?
-        .exists([])?;
-    if !has {
-        db.execute_batch("ALTER TABLE media ADD COLUMN cloud_only INTEGER NOT NULL DEFAULT 0;")?;
-    }
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS cloud(
-            id TEXT PRIMARY KEY,
-            key TEXT NOT NULL UNIQUE,
-            media_id TEXT,
-            path TEXT NOT NULL,
-            name TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            mime TEXT NOT NULL,
-            size INTEGER NOT NULL,
-            mtime INTEGER NOT NULL,
-            genre TEXT NOT NULL DEFAULT '',
-            created INTEGER NOT NULL,
-            md5 TEXT NOT NULL,
-            drive_id TEXT NOT NULL,
-            uploaded INTEGER NOT NULL,
-            lost INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS cloud_media ON cloud(media_id);
-        CREATE TABLE IF NOT EXISTS cloud_folders(path TEXT PRIMARY KEY, drive_id TEXT NOT NULL);",
-    )
 }
 
 /// Leftovers of interrupted downloads.
@@ -2377,6 +2347,7 @@ mod tests {
             name: "Ana".into(),
             admin: false,
             can_upload: true,
+            can_torrent: false,
             blocked_genres: vec![],
             blocked_collections: vec!["private".into()],
         };

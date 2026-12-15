@@ -6,6 +6,7 @@ struct ConnectView: View {
     @State private var address: String = ""
     @State private var errorMessage: String? = nil
     @FocusState private var addressFocused: Bool
+    @StateObject private var discovery = ServerDiscovery()
 
     var body: some View {
         ZStack {
@@ -14,6 +15,7 @@ struct ConnectView: View {
                 VStack(alignment: .leading, spacing: Theme.Space.l) {
                     header
                     instructions
+                    found
                     addressField
                     actions
                     Text("Para trocar de servidor depois, toque e segure a tela com dois dedos.")
@@ -32,7 +34,9 @@ struct ConnectView: View {
             if address.isEmpty {
                 address = store.lastServer
             }
+            discovery.start()
         }
+        .onDisappear { discovery.stop() }
     }
 
     private var header: some View {
@@ -66,6 +70,43 @@ struct ConnectView: View {
         .font(.body)
         .foregroundColor(Theme.mutedOnDark)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Servidores anunciados na rede (Bonjour): um toque conecta, sem digitar IP.
+    @ViewBuilder private var found: some View {
+        if !discovery.servers.isEmpty || discovery.searching {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                Text("Encontrados na sua rede")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(Theme.cream)
+                if discovery.servers.isEmpty {
+                    HStack(spacing: Theme.Space.s) {
+                        ProgressView().tint(Theme.cream)
+                        Text("Procurando o Sonam…")
+                            .font(.footnote)
+                            .foregroundColor(Theme.mutedOnDark)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                ForEach(discovery.servers) { server in
+                    Button {
+                        address = server.address
+                        connect(server.address)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(server.name).font(.headline)
+                            Text(server.address)
+                                .font(.system(.footnote, design: .monospaced))
+                                .foregroundColor(Theme.mutedOnDark)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: Theme.controlHeight, alignment: .leading)
+                        .padding(.horizontal, 14)
+                    }
+                    .buttonStyle(OutlineButtonStyle())
+                    .accessibilityHint("Conecta a \(server.address)")
+                }
+            }
+        }
     }
 
     private var addressField: some View {

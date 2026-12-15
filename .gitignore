@@ -10,3 +10,5 @@ artifacts/
 **/build/
 **/local.properties
 clients/android/app/src/main/jniLibs/
+test-results/
+playwright-report/

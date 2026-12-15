@@ -3,6 +3,7 @@ export type User = {
   name: string;
   admin: boolean;
   can_upload: boolean;
+  can_torrent?: boolean;
   blocked_genres: string[];
   blocked_collections: string[];
 };
@@ -23,6 +24,10 @@ export type Media = {
   backup?: 'ok' | 'outdated' | null;
   /** Item listed from Google Drive (its id is the Drive copy's id). */
   remote?: boolean;
+  /** Changes when the bytes change: a copy saved on a device checks it. */
+  version: string;
+  /** When this profile's position was last saved (s). */
+  progress_updated?: number;
 };
 export type PhotoInfo = {
   width: number | null;
@@ -62,6 +67,11 @@ export type Tunnel = {
   available: boolean;
   enabled: boolean;
   status: { state: 'off' | 'starting' | 'on' | 'error'; url: string | null; error: string | null };
+  /** Fixed Cloudflare tunnel configured (token saved; the token itself is never sent back). */
+  named: boolean;
+  host: string;
+  /** Loopback port to set as the service in the Cloudflare dashboard. */
+  port: number;
 };
 export type Settings = {
   gpu: boolean;
@@ -213,6 +223,7 @@ export const asMedia = (c: CloudItem): Media => ({
   seconds: 0,
   collections: c.collections,
   path: c.path,
+  version: `drive-${c.size}`,
   backup: 'ok',
   remote: true
 });
@@ -225,3 +236,21 @@ export const size = (bytes: number) =>
 export const clock = (seconds: number) =>
   `${Math.floor((seconds || 0) / 60)}:${String(Math.floor((seconds || 0) % 60)).padStart(2, '0')}`;
 export const labels = { video: 'Vídeos', audio: 'Músicas', photo: 'Fotos' };
+/** A signed-in session of the current profile. */
+export type Device = {
+  id: string;
+  device: string;
+  created: number;
+  last_seen: number;
+  current: boolean;
+};
+export type Storage = {
+  used: number;
+  quota: number | null;
+  free: number | null;
+  total: number | null;
+  reserve: number;
+};
+/** Library file saved on this device instead of played inline. */
+export const downloadUrl = (m: Pick<Media, 'id' | 'remote'>) =>
+  m.remote ? `/api/cloud/items/${m.id}/stream?download=true` : `/api/media/${m.id}/stream?download=1`;

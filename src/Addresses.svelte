@@ -94,6 +94,32 @@
     });
   }
 
+  let editingTunnel = $state(false),
+    draftHost = $state(settings.tunnel.host),
+    draftToken = $state('');
+  function saveTunnel(e: SubmitEvent) {
+    e.preventDefault();
+    void run(async () => {
+      const body: Record<string, string> = { tunnel_host: draftHost };
+      if (draftToken) body.tunnel_token = draftToken;
+      await api('/settings', 'PUT', body);
+      draftToken = '';
+      const next = await refresh();
+      draftHost = next.tunnel.host;
+      if (next.tunnel.enabled) watchTunnel();
+      notify(next.tunnel.enabled ? 'Conectando pelo endereço fixo…' : 'Endereço fixo salvo. Ligue o link para usar.');
+    });
+  }
+  function clearTunnel() {
+    void run(async () => {
+      await api('/settings', 'PUT', { tunnel_token: '', tunnel_host: '' });
+      draftHost = '';
+      const next = await refresh();
+      if (next.tunnel.enabled) watchTunnel();
+      notify('Voltou ao link rápido');
+    });
+  }
+
   let editingDomain = $state(false);
   let draftDomain = $state('');
   function saveDomain(e: SubmitEvent) {
@@ -258,8 +284,8 @@
       <p class="tunnel-status"><LoaderCircle size={14} class="spin" /> Gerando link seguro…</p>
     {:else if tunnelState === 'on' && settings.tunnel.status.url}
       <p class="tunnel-status">
-        Ativo: <strong>{settings.tunnel.status.url}</strong>. O endereço muda quando o servidor
-        reinicia.
+        Ativo: <strong>{settings.tunnel.status.url}</strong>.{#if settings.tunnel.named}
+          Endereço fixo.{:else} O endereço muda quando o servidor reinicia.{/if}
       </p>
     {:else if tunnelState === 'error'}
       <p class="danger">{settings.tunnel.status.error}</p>
@@ -283,14 +309,72 @@
     />
   {/if}
 </div>
+{#if settings.tunnel.available}
+  <details class="fixed-tunnel" open={editingTunnel || undefined}>
+    <summary
+      >{settings.tunnel.named
+        ? `Endereço fixo: https://${settings.tunnel.host}`
+        : 'Quero um endereço fixo (domínio próprio na Cloudflare)'}</summary
+    >
+    <ol class="steps">
+      <li>
+        No painel <strong>Cloudflare Zero Trust › Networks › Tunnels</strong>, crie um túnel
+        (tipo cloudflared) e copie o comando de instalação.
+      </li>
+      <li>
+        Em <strong>Public Hostname</strong>, escolha o endereço (ex.: <code>casa.seudominio.com.br</code>)
+        e o serviço <code>http://localhost:{settings.tunnel.port}</code>.
+      </li>
+      <li>Cole aqui o endereço e o comando (ou só o token). O token fica só neste servidor.</li>
+    </ol>
+    <form class="tunnel-form" onsubmit={saveTunnel}>
+      <label
+        >Endereço público<input
+          bind:value={draftHost}
+          placeholder="casa.seudominio.com.br"
+          autocomplete="off"
+          spellcheck="false"
+        /></label
+      >
+      <label
+        >Token do túnel<input
+          type="password"
+          bind:value={draftToken}
+          placeholder={settings.tunnel.named ? 'Salvo. Cole outro para trocar' : 'eyJh…'}
+          autocomplete="off"
+          spellcheck="false"
+        /></label
+      >
+      <div class="tunnel-actions">
+        <button class="primary" disabled={!draftHost && !draftToken}>Salvar endereço fixo</button
+        >{#if settings.tunnel.named}<button type="button" class="text-button danger" onclick={clearTunnel}
+            >Voltar ao link rápido</button
+          >{/if}
+      </div>
+    </form>
+  </details>
+{/if}
+<details class="fixed-tunnel">
+  <summary>Usar Tailscale (sem domínio, sem abrir nada na internet)</summary>
+  <ol class="steps">
+    <li>Instale o Tailscale neste servidor e nos seus aparelhos, com a mesma conta.</li>
+    <li>
+      Para HTTPS com endereço fixo, rode no servidor:
+      <code>tailscale serve --bg http://127.0.0.1:{settings.port}</code>. O endereço
+      <code>https://{settings.name}.&lt;sua-rede&gt;.ts.net</code> passa a funcionar de qualquer lugar
+      (renomeie o aparelho para <strong>{settings.name}</strong> no painel do Tailscale).
+    </li>
+    <li>Quem entra pelo Tailscale nunca é tratado como o dono local: o login continua obrigatório.</li>
+  </ol>
+</details>
 {#if settings.tunnel.enabled && settings.tunnel.available}
   <div class="info-box warning-box">
     <TriangleAlert size={20} />
     <p>
       <strong>Seu servidor está acessível pela internet.</strong> O tráfego é cifrado pela
       Cloudflare e o login continua obrigatório, com limite de tentativas. Desligue quando não
-      precisar. Links rápidos não têm garantia de disponibilidade; para um endereço fixo, use
-      Tailscale ou um túnel nomeado com domínio próprio (<code>SONAM_PUBLIC_HOST</code>).
+      precisar. Links rápidos não têm garantia de disponibilidade; para um endereço fixo, use o
+      túnel com domínio próprio acima ou o Tailscale.
     </p>
   </div>
 {/if}

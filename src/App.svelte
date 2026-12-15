@@ -41,10 +41,18 @@
     CloudOff,
     Cloud,
     CloudCheck,
-    CloudUpload
+    CloudUpload,
+    Download,
+    KeyRound,
+    UsersRound,
+    LogIn,
+    HardDriveDownload,
+    CircleCheck,
+    Magnet,
+    DatabaseBackup
   } from '@lucide/svelte';
   import QRCode from 'qrcode';
-  import { api, source, size, clock, labels } from './lib';
+  import { api, source, size, clock, labels, downloadUrl, copyText } from './lib';
   import type { User, Media, Collection, Settings, Connect } from './lib';
   import Addresses from './Addresses.svelte';
   import NetworkDrive from './NetworkDrive.svelte';
@@ -52,6 +60,15 @@
   import Files from './Files.svelte';
   import CloudBackup from './CloudBackup.svelte';
   import CloudBrowser from './CloudBrowser.svelte';
+  import Security from './Security.svelte';
+  import UploadTray from './UploadTray.svelte';
+  import { UploadQueue, httpTransport } from './uploads.svelte';
+  import { PartyClient } from './party.svelte';
+  import { OfflineLibrary, indexedDbBackend } from './offline.svelte';
+  import Downloads from './Downloads.svelte';
+  import Torrents from './Torrents.svelte';
+  import Trash from './Trash.svelte';
+  import Backup from './Backup.svelte';
   import { FolderOpen } from '@lucide/svelte';
 
   let ready = $state(false),
@@ -78,9 +95,7 @@
     connectInfo = $state<Connect | null>(null),
     cloudSummary = $state<{ connected: boolean; items: number } | null>(null),
     cloudKey = $state(0);
-  let uploadInput: HTMLInputElement,
-    uploadProgress = $state(-1),
-    uploadName = $state('');
+  let uploadInput: HTMLInputElement;
   let collectionName = $state(''),
     collectionKind = $state<'video' | 'audio' | 'photo'>('video');
   let current = $state<Media | null>(null),
@@ -93,8 +108,42 @@
   let compatible = $state(false),
     forceCpu = $state(false),
     offset = $state(0);
+  // Files kept on this device play from the local copy instead of streaming.
+  const offline = new OfflineLibrary(indexedDbBackend(), localStorage);
+  let offlineMode = $state(false),
+    resolved = $state<{ id: string; url: string | null } | null>(null);
+  const versions = $derived(Object.fromEntries(items.map((m) => [m.id, m.version])));
+  $effect(() => {
+    const m = current;
+    if (!m) return;
+    let gone = false;
+    if (m.remote || m.kind === 'photo') resolved = { id: m.id, url: null };
+    else
+      void offline
+        .url(m.id, m.version)
+        .catch(() => null)
+        .then((url) => {
+          if (!gone) resolved = { id: m.id, url };
+        });
+    return () => {
+      gone = true;
+      offline.release(m.id);
+    };
+  });
   const playbackSource = (m: Media) =>
-    compatible ? `/api/media/${m.id}/compatible?start=${offset}&cpu=${forceCpu}` : source(m);
+    compatible
+      ? `/api/media/${m.id}/compatible?start=${offset}&cpu=${forceCpu}`
+      : resolved?.id === m.id
+        ? (resolved.url ?? source(m))
+        : undefined;
+  async function saveOffline(m: Media) {
+    await action(async () => {
+      notify(`Baixando ${m.name} para este aparelho…`);
+      await offline.download(m);
+      if (offline.items[m.id]?.state === 'ready') notify(`${m.name} disponível sem internet`);
+      else if (offline.items[m.id]?.error) throw new Error(offline.items[m.id].error);
+    });
+  }
   function useCompatible(cpu = false) {
     offset = position;
     compatible = true;
@@ -107,9 +156,13 @@
   let editing = $state<Media | null>(null),
     editName = $state(''),
     editGenre = $state('');
+  let profileQuota = $state(''),
+    profileReset = $state(''),
+    quotas = $state<Record<string, number | null>>({});
   let profileName = $state(''),
     profilePassword = $state(''),
     profileUpload = $state(false),
+    profileTorrent = $state(false),
     blockedGenres = $state(''),
     blockedCollections = $state<string[]>([]),
     editingUser = $state('');
@@ -182,6 +235,9 @@
     items = result[0];
     collections = result[1];
     cloudSummary = result[2];
+    // Copies of files this profile can no longer see are removed.
+    void offline.purge(new Set(items.map((m) => m.id)));
+    void offline.flushPositions().catch(() => {});
   }
   async function init() {
     try {
@@ -190,6 +246,15 @@
       );
       setup = status.setup;
       local = status.local;
+      // The phone-server app hands its own WebView the setup key in the hash.
+      const fromApp = new URLSearchParams(location.hash.slice(1)).get('setup');
+      if (fromApp) {
+        history.replaceState(null, '', location.pathname + location.search);
+        if (setup) {
+          setupToken = fromApp;
+          local = true;
+        }
+      }
       serverName = status.name;
       serverPort = status.port;
       if (!setup) {
@@ -200,17 +265,26 @@
           user = null;
         }
       }
+      const room = new URLSearchParams(location.search).get('party');
+      if (room && user) {
+        history.replaceState(null, '', location.pathname);
+        await joinParty(room);
+      }
       const incoming = new URLSearchParams(location.search).get('pair');
       if (incoming) {
         pin = incoming;
         if (user) modal = 'pair';
       }
     } catch (e) {
-      error = (e as Error).message;
+      // Server unreachable (away from home): offer what is on this device.
+      await offlineReady;
+      if (offline.list.some((i) => i.state === 'ready')) offlineMode = true;
+      else error = (e as Error).message;
     } finally {
       ready = true;
     }
   }
+  const offlineReady = offline.init().catch(() => {});
   async function signIn() {
     await action(async () => {
       await api(setup ? '/setup' : '/login', 'POST', {
@@ -242,48 +316,18 @@
     selectedCollection = cid;
     search = '';
   }
-  async function upload(files: FileList | File[]) {
-    if (!files.length || uploadProgress >= 0) return;
+  let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+  const uploads = new UploadQueue(httpTransport, localStorage, () => {
+    // Several files finishing together reload the library once.
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => void reload(), 400);
+  });
+  function upload(files: FileList | File[]) {
+    if (!files.length) return;
     error = '';
     modal = '';
-    const list = Array.from(files);
-    let done = 0;
-    try {
-      for (const file of list) {
-        uploadName = file.name;
-        uploadProgress = (done / list.length) * 100;
-        await new Promise<void>((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open('POST', '/api/media');
-          xhr.upload.onprogress = (e) => {
-            if (e.lengthComputable)
-              uploadProgress = ((done + e.loaded / e.total) / list.length) * 100;
-          };
-          xhr.onerror = () => reject(new Error('Conexão interrompida durante o envio'));
-          xhr.onload = () => {
-            if (xhr.status >= 200 && xhr.status < 300) resolve();
-            else {
-              try {
-                reject(new Error(JSON.parse(xhr.responseText).error));
-              } catch {
-                reject(new Error('O envio falhou'));
-              }
-            }
-          };
-          const data = new FormData();
-          data.append('file', file);
-          xhr.send(data);
-        });
-        done++;
-        await reload();
-      }
-      notify(`${done} arquivo${done > 1 ? 's' : ''} na sua biblioteca`);
-    } catch (e) {
-      error = (e as Error).message;
-    } finally {
-      uploadProgress = -1;
-      if (uploadInput) uploadInput.value = '';
-    }
+    uploads.add(Array.from(files));
+    if (uploadInput) uploadInput.value = '';
   }
   function open(m: Media) {
     compatible = false;
@@ -304,7 +348,8 @@
       try {
         await api(`/media/${target.id}/progress`, 'PUT', { seconds });
       } catch {
-        /* Playback continues when the network is briefly unavailable. */
+        // Offline: kept on the device and sent when the connection returns.
+        offline.queuePosition(target.id, seconds);
       }
     }
   }
@@ -327,8 +372,52 @@
   }
   async function closePlayer() {
     await saveProgress();
+    leaveParty();
     current = null;
     playing = false;
+  }
+  // "Assistir junto": one room at a time, bound to the current media element.
+  let party = $state<PartyClient | null>(null),
+    joinCode = $state('');
+  $effect(() => {
+    const el = mediaElement;
+    const p = party;
+    if (!el || !p) return;
+    p.attach(el);
+    return () => p.detach();
+  });
+  const partyLink = $derived(party ? `${location.origin}/?party=${party.code}` : '');
+  async function startParty() {
+    if (!current || !mediaElement) return;
+    const position = mediaElement.currentTime;
+    await action(async () => {
+      const r = await api<{ code: string }>('/party', 'POST', {
+        media_id: current!.id,
+        position
+      });
+      leaveParty();
+      compatible = false;
+      party = new PartyClient(r.code);
+      party.connect();
+      notify('Sala criada. Envie o link para quem vai assistir.');
+    });
+  }
+  async function joinParty(code: string) {
+    await action(async () => {
+      const room = await api<{ code: string; media: Media }>(
+        `/party/${encodeURIComponent(code.trim())}`
+      );
+      leaveParty();
+      open(room.media);
+      party = new PartyClient(room.code);
+      party.connect();
+      modal = '';
+      joinCode = '';
+    });
+  }
+  function leaveParty() {
+    party?.close();
+    party = null;
   }
   function next(delta = 1) {
     if (!current || !queue.length) return;
@@ -382,15 +471,25 @@
   }
   async function openProfiles() {
     await action(async () => {
-      profiles = await api<User[]>('/users');
+      const [list, usage] = await Promise.all([
+        api<User[]>('/users'),
+        api<{ id: string; quota: number | null }[]>('/storage/users')
+      ]);
+      profiles = list;
+      quotas = Object.fromEntries(usage.map((x) => [x.id, x.quota]));
       modal = 'profiles';
     });
   }
+  const GB = 1024 ** 3;
   function profileForm(u?: User) {
+    const q = u ? quotas[u.id] : null;
+    profileQuota = q ? String(Math.round((q / GB) * 10) / 10) : '';
+    profileReset = '';
     editingUser = u?.id || '';
     profileName = u?.name || '';
     profilePassword = '';
     profileUpload = u?.can_upload || false;
+    profileTorrent = u?.can_torrent || false;
     blockedGenres = u?.blocked_genres.join(', ') || '';
     blockedCollections = u?.blocked_collections || [];
     modal = 'profile-form';
@@ -401,6 +500,7 @@
         name: profileName,
         password: profilePassword,
         can_upload: profileUpload,
+        can_torrent: profileTorrent,
         blocked_genres: blockedGenres
           .split(',')
           .map((s) => s.trim())
@@ -412,6 +512,16 @@
         editingUser ? 'PUT' : 'POST',
         data
       );
+      if (editingUser) {
+        const gb = parseFloat(profileQuota.replace(',', '.'));
+        await api(`/users/${editingUser}/quota`, 'PUT', {
+          quota: gb > 0 ? Math.round(gb * GB) : null
+        });
+        if (profileReset) {
+          await api(`/users/${editingUser}/password`, 'PUT', { password: profileReset });
+          profileReset = '';
+        }
+      }
       profilePassword = '';
       profiles = await api<User[]>('/users');
       modal = 'profiles';
@@ -549,7 +659,17 @@
   });
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window
+  onkeydown={keydown}
+  ononline={() => {
+    uploads.retryNow();
+    void offline.flushPositions().catch(() => {});
+  }}
+  onbeforeunload={(e) => {
+    // Closing the tab pauses uploads; choosing the same files again resumes them.
+    if (uploads.active.length) e.preventDefault();
+  }}
+/>
 <input
   class="hidden"
   bind:this={uploadInput}
@@ -559,7 +679,12 @@
   onchange={(e) => e.currentTarget.files && upload(e.currentTarget.files)}
 />
 
-{#if !ready}
+{#if offlineMode}
+  <main class="offline-standalone">
+    <Downloads lib={offline} versions={{}} standalone />
+    <button class="secondary" onclick={() => location.reload()}>Tentar conectar de novo</button>
+  </main>
+{:else if !ready}
   <main class="loading">
     <LoaderCircle class="spin" size={30} />
     <p>Abrindo sua casa…</p>
@@ -719,11 +844,14 @@
       <div class="home-label"><span class="status-dot"></span> SUA CASA ESTÁ ONLINE</div>
       <nav aria-label="Biblioteca">
         <span class="nav-label">BIBLIOTECA</span>
-        {#each [{ id: 'home', label: 'Visão geral', icon: House }, { id: 'video', label: 'Filmes e vídeos', icon: Film }, { id: 'audio', label: 'Músicas', icon: Music2 }, { id: 'photo', label: 'Fotos', icon: Images }, { id: 'collections', label: 'Coleções', icon: Library }, ...(user.admin || user.can_upload ? [{ id: 'files', label: 'Arquivos', icon: FolderOpen }] : []), ...(user.admin || cloudSummary?.items ? [{ id: 'cloud', label: 'Google Drive', icon: Cloud }] : [])] as link}
+        {#each [{ id: 'home', label: 'Visão geral', short: 'Início', icon: House }, { id: 'video', label: 'Filmes e vídeos', short: 'Vídeos', icon: Film }, { id: 'audio', label: 'Músicas', short: 'Músicas', icon: Music2 }, { id: 'photo', label: 'Fotos', short: 'Fotos', icon: Images }, { id: 'collections', label: 'Coleções', short: 'Coleções', icon: Library }, ...(user.admin || user.can_upload ? [{ id: 'files', label: 'Arquivos', short: 'Arquivos', icon: FolderOpen }] : []), ...(user.admin || user.can_torrent ? [{ id: 'torrents', label: 'Torrents', short: 'Torrents', icon: Magnet }] : []), { id: 'device', label: 'Neste aparelho', short: 'Offline', icon: HardDriveDownload }, ...(user.admin || cloudSummary?.items ? [{ id: 'cloud', label: 'Google Drive', short: 'Drive', icon: Cloud }] : [])] as link}
           <button
             class:active={page === link.id && !selectedCollection}
+            aria-label={link.label}
             onclick={() => navigate(link.id)}
-            ><link.icon size={19} />{link.label}{#if link.id === 'photo'}<span class="nav-count"
+            ><link.icon size={19} /><span class="nav-long">{link.label}</span><span
+              class="nav-short">{link.short}</span
+            >{#if link.id === 'photo'}<span class="nav-count"
                 >{items.filter((m) => m.kind === 'photo').length}</span
               >{/if}</button
           >
@@ -821,6 +949,17 @@
                 queue = q;
               }}
             />{/key}
+        {:else if page === 'torrents'}
+          <Torrents admin={user.admin} {notify} onimported={() => void reload()} />
+        {:else if page === 'device'}
+          <Downloads
+            lib={offline}
+            {versions}
+            onplay={(i) => {
+              const m = items.find((x) => x.id === i.id);
+              if (m) open(m);
+            }}
+          />
         {:else if page === 'files'}
           <div class="page-heading">
             <div>
@@ -876,7 +1015,6 @@
             </div>
             {#if user.can_upload || user.admin}<button
                 class="primary upload-button"
-                disabled={uploadProgress >= 0}
                 onclick={() => uploadInput.click()}><Plus size={18} />Adicionar arquivos</button
               >{/if}
           </div>
@@ -887,14 +1025,7 @@
                 onclick={() => (error = '')}><X size={16} /></button
               >
             </div>{/if}
-          {#if uploadProgress >= 0}<div class="upload-progress">
-              <LoaderCircle class="spin" size={18} />
-              <div>
-                <strong>Guardando {uploadName}</strong><progress max="100" value={uploadProgress}
-                ></progress>
-              </div>
-              <span>{Math.round(uploadProgress)}%</span>
-            </div>{/if}
+          <UploadTray queue={uploads} />
           {#if page === 'home' && !search && !selectedCollection}
             <section class="hero">
               <div class="hero-copy">
@@ -1049,6 +1180,11 @@
                             class="icon-button"
                             aria-label={'Editar ' + m.name}
                             onclick={() => edit(m)}><MoreHorizontal size={18} /></button
+                          >{:else}<a
+                            class="icon-button"
+                            href={downloadUrl(m)}
+                            download={m.name}
+                            aria-label={'Baixar ' + m.name}><Download size={17} /></a
                           >{/if}</span
                       >
                     </div>{/each}
@@ -1094,6 +1230,11 @@
                             class="icon-button"
                             aria-label={'Organizar ' + m.name}
                             onclick={() => edit(m)}><MoreHorizontal size={18} /></button
+                          >{:else}<a
+                            class="icon-button"
+                            href={downloadUrl(m)}
+                            download={m.name}
+                            aria-label={'Baixar ' + m.name}><Download size={17} /></a
                           >{/if}
                       </div>
                     </article>{/each}
@@ -1252,10 +1393,18 @@
               tvMode = !tvMode;
               modal = '';
             }}><Tv size={18} />{tvMode ? 'Sair do modo TV' : 'Ativar modo TV'}</button
+          ><button class="secondary" onclick={() => (modal = 'join-party')}
+            ><LogIn size={18} />Entrar numa sala (assistir junto)</button
+          ><button class="secondary" onclick={() => (modal = 'security')}
+            ><KeyRound size={18} />Aparelhos, senha e espaço</button
           >{#if user.admin || user.can_upload}<button class="secondary" onclick={openDrive}
               ><HardDrive size={18} />Unidade de rede</button
             >{/if}{#if user.admin}<button class="secondary" onclick={openProfiles}
               ><Users size={18} />Gerenciar perfis</button
+            ><button class="secondary" onclick={() => (modal = 'trash')}
+              ><Trash2 size={18} />Lixeira</button
+            ><button class="secondary" onclick={() => (modal = 'backup')}
+              ><DatabaseBackup size={18} />Backup guiado</button
             ><button class="secondary" onclick={() => (modal = 'cloud')}
               ><Cloud size={18} />Backup no Google Drive</button
             ><button class="secondary" onclick={openSettings}
@@ -1264,6 +1413,36 @@
             ><LogOut size={18} />Sair do meu perfil</button
           >
         </div>
+      {:else if modal === 'security'}<Security {notify} run={action} {busy} />
+      {:else if modal === 'trash'}<Trash {notify} onrestored={() => void reload()} />
+      {:else if modal === 'backup'}<Backup {notify} oncloud={() => (modal = 'cloud')} />
+      {:else if modal === 'join-party'}<span class="modal-icon"><UsersRound /></span><span
+          class="eyebrow">ASSISTIR JUNTO</span
+        >
+        <h2>Entrar numa sala.</h2>
+        <p>Digite o código de 6 letras que aparece no player de quem criou a sala.</p>
+        <form
+          onsubmit={(e) => {
+            e.preventDefault();
+            void joinParty(joinCode);
+          }}
+        >
+          <label
+            >Código da sala<input
+              bind:value={joinCode}
+              required
+              minlength="6"
+              maxlength="6"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              class="code-input"
+            /></label
+          >
+          <button class="primary" disabled={busy || joinCode.trim().length !== 6}
+            >Entrar<LogIn size={17} /></button
+          >
+        </form>
       {:else if modal === 'settings' && settings}<span class="eyebrow">SUA CASA, SUAS REGRAS</span>
         <h2>Conexões e reprodução.</h2>
         <Addresses bind:settings {notify} run={action} />
@@ -1370,8 +1549,26 @@
                 autocomplete="new-password"
                 bind:value={profilePassword}
               /></label
+            >{:else}<label
+              >Cota de envio (GB)<input
+                inputmode="decimal"
+                bind:value={profileQuota}
+                placeholder="Sem limite"
+              /><small>Deixe vazio para não limitar. Conta os arquivos enviados por este perfil.</small
+              ></label
+            ><label
+              >Nova senha (esqueceu a senha?)<input
+                type="password"
+                minlength="10"
+                maxlength="256"
+                autocomplete="new-password"
+                placeholder="Deixe vazio para manter"
+                bind:value={profileReset}
+              /><small>Ao trocar, o perfil sai de todos os aparelhos.</small></label
             >{/if}<label class="checkbox-label"
             ><input type="checkbox" bind:checked={profileUpload} />Permitir envio de arquivos</label
+          ><label class="checkbox-label"
+            ><input type="checkbox" bind:checked={profileTorrent} />Permitir downloads por torrent</label
           ><label
             >Gêneros bloqueados<input
               bind:value={blockedGenres}
@@ -1474,16 +1671,32 @@
               Crie uma coleção do mesmo tipo para organizar este arquivo.
             </p>{/each}
         </div>
+        <a class="secondary download-link" href={downloadUrl(editing)} download={editing.name}
+          ><Download size={17} />Baixar como arquivo</a
+        >{#if editing.kind !== 'photo' && !editing.remote}{@const st = offline.state(editing.id, editing.version)}{#if st === 'ready'}<button
+              class="secondary download-link"
+              onclick={() => offline.remove(editing!.id)}
+              ><Trash2 size={17} />Remover deste aparelho</button
+            >{:else}<button
+              class="secondary download-link"
+              disabled={st === 'downloading'}
+              onclick={() => saveOffline(editing!)}
+              ><HardDriveDownload size={17} />{st === 'downloading'
+                ? 'Baixando para este aparelho…'
+                : st === 'stale'
+                  ? 'Atualizar cópia deste aparelho'
+                  : 'Guardar neste aparelho (sem internet)'}</button
+            >{/if}{/if}
         <button class="text-button danger" onclick={() => (modal = 'delete')}
           ><Trash2 size={16} />Excluir arquivo</button
         >
-      {:else if modal === 'delete' && editing}<h2>Excluir este arquivo?</h2>
+      {:else if modal === 'delete' && editing}<h2>Mover para a lixeira?</h2>
         <p>
-          “{editing.name}” será removido do servidor e de todas as coleções{editing.path
-            ? ', inclusive da unidade de rede'
-            : ''}. {editing.backup
-            ? 'A cópia no Google Drive continua lá e pode ser trazida de volta pela página Google Drive.'
-            : 'Não há cópia no Google Drive: esta ação é permanente.'}
+          “{editing.name}” sai da biblioteca{editing.path ? ' e da unidade de rede' : ''} e fica na
+          lixeira por 30 dias. Dá para restaurar com as mesmas coleções e o ponto onde cada perfil
+          parou. Depois disso é apagado de vez{editing.backup
+            ? '; a cópia no Google Drive continua lá'
+            : ''}.
         </p>
         <button
           class="primary danger-bg"
@@ -1495,9 +1708,9 @@
               await reload();
               editing = null;
               modal = '';
-              notify('Arquivo excluído');
+              notify('Arquivo movido para a lixeira');
             });
-          }}>Excluir deste servidor<Trash2 size={17} /></button
+          }}>Mover para a lixeira<Trash2 size={17} /></button
         ><button class="text-button" onclick={() => (modal = 'edit')}>Manter meu arquivo</button
         >{/if}
       {#if error}<div class="error" role="alert">{error}</div>{/if}
@@ -1571,7 +1784,21 @@
           oninput={(e) => {
             if (mediaElement) mediaElement.volume = Number(e.currentTarget.value);
           }}
-        /><button class="icon-button" aria-label="Fechar player" onclick={closePlayer}
+        />{#if !current.remote}{@const st = offline.state(current.id, current.version)}<button
+            class="icon-button"
+            class:saved={st === 'ready'}
+            aria-label={st === 'ready'
+              ? 'Guardado neste aparelho'
+              : st === 'downloading'
+                ? 'Baixando para este aparelho'
+                : 'Guardar neste aparelho'}
+            title={st === 'ready' ? 'Guardado neste aparelho' : 'Guardar neste aparelho'}
+            disabled={st === 'ready' || st === 'downloading'}
+            onclick={() => saveOffline(current!)}
+            >{#if st === 'ready'}<CircleCheck size={18} />{:else}<HardDriveDownload
+                size={18}
+              />{/if}</button
+          >{/if}<button class="icon-button" aria-label="Fechar player" onclick={closePlayer}
           ><X size={18} /></button
         >
       </div>
@@ -1650,16 +1877,45 @@
             ><ShieldCheck size={16} />{compatible
               ? `Modo compatível · ${forceCpu ? 'CPU' : 'GPU se disponível'}`
               : 'Original · reprodução direta'}</span
-          ><button class="secondary" onclick={() => useCompatible(compatible)}
-            >Compatível {compatible ? '(CPU)' : ''}</button
-          >{/if}<button class="secondary" onclick={() => next()}
-          >Próximo vídeo<SkipForward size={17} /></button
+          >{#if !party}<button class="secondary" onclick={() => useCompatible(compatible)}
+              >Compatível {compatible ? '(CPU)' : ''}</button
+            >{/if}{/if}{#if !current.remote && !compatible && !party}<button
+            class="secondary"
+            onclick={startParty}><UsersRound size={17} />Assistir junto</button
+          >{/if}{#if !current.remote}{@const st = offline.state(current.id, current.version)}<button
+              class="secondary"
+              disabled={st === 'ready' || st === 'downloading'}
+              onclick={() => saveOffline(current!)}
+              >{#if st === 'ready'}<CircleCheck size={17} />Neste aparelho{:else}<HardDriveDownload
+                  size={17}
+                />{st === 'downloading' ? 'Baixando…' : 'Guardar neste aparelho'}{/if}</button
+            >{/if}{#if !party}<button class="secondary" onclick={() => next()}
+            >Próximo vídeo<SkipForward size={17} /></button
+          >{/if}
         ><button
           class="icon-button"
           aria-label="Tela cheia"
           onclick={() => void mediaElement?.requestFullscreen()}><Maximize size={20} /></button
         >
       </div>
+      {#if party}<div class="party-bar" role="status">
+          <UsersRound size={18} />
+          <span
+            ><strong>Sala {party.code}</strong> · {party.connected
+              ? `${party.members} ${party.members === 1 ? 'pessoa' : 'pessoas'}${party.names.length ? ': ' + party.names.join(', ') : ''}`
+              : 'reconectando…'}{#if party.lastBy}<small>Último comando: {party.lastBy}</small>{/if}</span
+          >
+          {#if party.needsGesture}<button class="primary" onclick={() => void mediaElement?.play()}
+              ><Play size={16} />Toque para sincronizar</button
+            >{/if}
+          <button
+            class="secondary"
+            onclick={async () => {
+              await copyText(partyLink);
+              notify('Link da sala copiado');
+            }}><Link size={16} />Copiar link</button
+          ><button class="text-button danger" onclick={leaveParty}>Sair da sala</button>
+        </div>{/if}
       {#if playerError}<div class="error" role="alert">{playerError}</div>{/if}
     </div>{/if}
 {/if}

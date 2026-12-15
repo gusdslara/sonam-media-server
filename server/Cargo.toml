@@ -1,11 +1,11 @@
 [package]
 name = "sonam-server"
 version = "0.1.1"
-edition = "2021"
+edition = "2024"
 license = "AGPL-3.0-only"
 
 [dependencies]
-axum = { version = "0.8", features = ["multipart"] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util"] }
@@ -31,12 +31,20 @@ http-body-util = "0.1"
 # Optional Google Drive backup (HTTPS client, bundled roots so phones/containers need no system store).
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-webpki-roots"] }
 md-5 = "0.10"
+# Torrent downloads (Fase 6). Off in the phone build (default-features = false).
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"], optional = true }
+
+[features]
+default = ["torrent"]
+torrent = ["dep:librqbit"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [profile.dev]
 debug = 0

@@ -33,6 +33,10 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>O Sonam usa a câmera somente quando você escolhe tirar uma foto ou gravar um vídeo para enviar ao seu servidor.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_http._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>O Sonam precisa acessar a rede local para conectar ao servidor Sonam da sua casa.</string>
 	<key>NSMicrophoneUsageDescription</key>

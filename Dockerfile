@@ -1,10 +1,10 @@
-FROM node:24-bookworm-slim AS frontend
+FROM oven/bun:1 AS frontend
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 COPY index.html vite.config.ts tsconfig.json ./
 COPY src ./src
-RUN npm run build
+RUN bun run build
 
 FROM rust:1-slim-bookworm AS backend
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev pkg-config && rm -rf /var/lib/apt/lists/*

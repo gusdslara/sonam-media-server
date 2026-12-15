@@ -21,17 +21,22 @@ const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const SNOOZE_SECS: u64 = 24 * 60 * 60;
 
 pub fn start<R: Runtime>(app: AppHandle<R>) {
-    std::thread::spawn(move || loop {
-        if let Err(e) = tauri::async_runtime::block_on(check(&app)) {
-            eprintln!("[update] {e}");
-            set_title(&app, app_name(&app));
+    std::thread::spawn(move || {
+        loop {
+            if let Err(e) = tauri::async_runtime::block_on(check(&app)) {
+                eprintln!("[update] {e}");
+                set_title(&app, app_name(&app));
+            }
+            std::thread::sleep(EVERY);
         }
-        std::thread::sleep(EVERY);
     });
 }
 
 fn app_name<R: Runtime>(app: &AppHandle<R>) -> String {
-    app.config().product_name.clone().unwrap_or_else(|| app.package_info().name.clone())
+    app.config()
+        .product_name
+        .clone()
+        .unwrap_or_else(|| app.package_info().name.clone())
 }
 
 fn set_title<R: Runtime>(app: &AppHandle<R>, title: String) {
@@ -41,18 +46,32 @@ fn set_title<R: Runtime>(app: &AppHandle<R>, title: String) {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn snooze_file<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
-    app.path().app_cache_dir().ok().map(|d| d.join("gl-updater-snooze"))
+    app.path()
+        .app_cache_dir()
+        .ok()
+        .map(|d| d.join("gl-updater-snooze"))
 }
 
 fn snoozed<R: Runtime>(app: &AppHandle<R>, version: &str) -> bool {
-    let Some(f) = snooze_file(app) else { return false };
-    let Ok(s) = std::fs::read_to_string(f) else { return false };
+    let Some(f) = snooze_file(app) else {
+        return false;
+    };
+    let Ok(s) = std::fs::read_to_string(f) else {
+        return false;
+    };
     let mut it = s.split_whitespace();
-    it.next() == Some(version) && it.next().and_then(|t| t.parse::<u64>().ok()).is_some_and(|until| now() < until)
+    it.next() == Some(version)
+        && it
+            .next()
+            .and_then(|t| t.parse::<u64>().ok())
+            .is_some_and(|until| now() < until)
 }
 
 fn snooze<R: Runtime>(app: &AppHandle<R>, version: &str) {
@@ -68,11 +87,32 @@ fn snooze<R: Runtime>(app: &AppHandle<R>, version: &str) {
 fn texts(name: &str, version: &str) -> (String, String, String, String) {
     let lang = system_lang().to_lowercase();
     if lang.starts_with("pt") {
-        ("Atualização disponível".into(), format!("{name} {version} está disponível. Atualizar agora? Seus dados são mantidos e o app reinicia."), "Atualizar".into(), "Agora não".into())
+        (
+            "Atualização disponível".into(),
+            format!(
+                "{name} {version} está disponível. Atualizar agora? Seus dados são mantidos e o app reinicia."
+            ),
+            "Atualizar".into(),
+            "Agora não".into(),
+        )
     } else if lang.starts_with("es") {
-        ("Actualización disponible".into(), format!("{name} {version} está disponible. ¿Actualizar ahora? Tus datos se mantienen y la app se reinicia."), "Actualizar".into(), "Ahora no".into())
+        (
+            "Actualización disponible".into(),
+            format!(
+                "{name} {version} está disponible. ¿Actualizar ahora? Tus datos se mantienen y la app se reinicia."
+            ),
+            "Actualizar".into(),
+            "Ahora no".into(),
+        )
     } else {
-        ("Update available".into(), format!("{name} {version} is available. Update now? Your data is kept and the app restarts."), "Update".into(), "Not now".into())
+        (
+            "Update available".into(),
+            format!(
+                "{name} {version} is available. Update now? Your data is kept and the app restarts."
+            ),
+            "Update".into(),
+            "Not now".into(),
+        )
     }
 }
 

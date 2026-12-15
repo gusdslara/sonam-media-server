@@ -119,6 +119,9 @@ pub(crate) fn host_allowed(s: &AppState, host: &str) -> bool {
     if public_host(s).is_some_and(|h| h == bare) {
         return true;
     }
+    if named_tunnel(s).is_some_and(|(_, h)| h == bare) {
+        return true;
+    }
     let net = s.net.lock().unwrap();
     net.tunnel
         .url
@@ -301,6 +304,39 @@ async fn tunneled(mut req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
+/// Fixed tunnel: token and public hostname saved in Settings. `None` means
+/// the quick tunnel (random trycloudflare.com address).
+pub(crate) fn named_tunnel(s: &AppState) -> Option<(String, String)> {
+    let token = crate::setting(s, "tunnel_token").filter(|t| !t.is_empty())?;
+    let host = crate::setting(s, "tunnel_host").filter(|h| !h.is_empty())?;
+    Some((token, host))
+}
+
+/// Loopback port cloudflared forwards to for the fixed tunnel. It is the
+/// "service" configured in the Cloudflare dashboard: `http://localhost:8097`.
+pub fn tunnel_port() -> u16 {
+    crate::env_var("TUNNEL_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8097)
+}
+
+/// A DNS hostname for the fixed tunnel ("casa.exemplo.com.br"), no scheme or port.
+pub(crate) fn valid_hostname(h: &str) -> bool {
+    h.len() <= 253
+        && h.contains('.')
+        && !h.ends_with(".local")
+        && h.parse::<IpAddr>().is_err()
+        && h.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+}
+
 fn find_url(line: &str) -> Option<String> {
     let start = line.find("https://")?;
     let url: String = line[start..]
@@ -343,8 +379,15 @@ pub async fn start_tunnel(s: AppState) {
         net.generation
     };
     let fail = |s: &AppState, msg: String| tunnel_error(s, generation, msg);
-    // Dedicated loopback listener: only cloudflared talks to it.
-    let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+    let named = named_tunnel(&s);
+    // Dedicated loopback listener: only cloudflared talks to it. The fixed
+    // tunnel needs a known port (configured on Cloudflare's side).
+    let bind = if named.is_some() {
+        format!("127.0.0.1:{}", tunnel_port())
+    } else {
+        "127.0.0.1:0".to_string()
+    };
+    let listener = match tokio::net::TcpListener::bind(&bind).await {
         Ok(l) => l,
         Err(e) => return fail(&s, format!("Porta interna indisponível: {e}")),
     };
@@ -362,16 +405,22 @@ pub async fn start_tunnel(s: AppState) {
         .await;
     });
     let mut cmd = tokio::process::Command::new(cloudflared());
-    cmd.args([
-        "tunnel",
-        "--no-autoupdate",
-        "--url",
-        &format!("http://127.0.0.1:{port}"),
-    ])
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::piped())
-    .kill_on_drop(true);
+    if let Some((token, _)) = &named {
+        // The token goes by environment, not argv (visible in process lists).
+        cmd.args(["tunnel", "--no-autoupdate", "run"])
+            .env("TUNNEL_TOKEN", token);
+    } else {
+        cmd.args([
+            "tunnel",
+            "--no-autoupdate",
+            "--url",
+            &format!("http://127.0.0.1:{port}"),
+        ]);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     let mut child = match cmd.spawn() {
@@ -388,10 +437,25 @@ pub async fn start_tunnel(s: AppState) {
     *s.tunnel.lock().await = Some(TunnelHandle { child, stop });
     let Some(stderr) = stderr else { return };
     let st = s.clone();
+    let fixed_url = named.as_ref().map(|(_, h)| format!("https://{h}"));
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(url) = find_url(&line) {
+            let found = match &fixed_url {
+                // cloudflared logs this once the edge accepts the connector.
+                Some(url) if line.contains("Registered tunnel connection") => Some(url.clone()),
+                Some(_) if line.contains("Unauthorized") || line.contains("invalid token") => {
+                    tunnel_error(
+                        &st,
+                        generation,
+                        "A Cloudflare recusou o token do túnel. Copie-o de novo no painel Zero Trust.".into(),
+                    );
+                    None
+                }
+                Some(_) => None,
+                None => find_url(&line),
+            };
+            if let Some(url) = found {
                 println!("Link público: {url}");
                 set_status(
                     &st,
@@ -499,6 +563,15 @@ mod tests {
         assert!(parse_public_url("https://bad_host").is_none());
     }
 
+    #[test]
+    fn fixed_tunnel_hostnames() {
+        assert!(valid_hostname("casa.exemplo.com.br"));
+        assert!(!valid_hostname("exemplo"));
+        assert!(!valid_hostname("sonam.local"));
+        assert!(!valid_hostname("203.0.113.7"));
+        assert!(!valid_hostname("casa.exemplo.com/x"));
+        assert!(!valid_hostname("-a.exemplo.com"));
+    }
     #[test]
     fn hosts() {
         let d = tempfile::tempdir().unwrap();

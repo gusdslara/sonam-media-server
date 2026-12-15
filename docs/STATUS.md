@@ -1,5 +1,7 @@
 # Estado da versão 0.1
 
+> Plano de ação em andamento: veja [RELATORIO-E-PLANO-2026-12-14.md](RELATORIO-E-PLANO-2026-12-14.md). O andamento de cada fase está em [PROGRESSO-PLANO.md](PROGRESSO-PLANO.md).
+
 ## Implementado
 
 - Servidor independente com SQLite e arquivos locais; frontend estático embutido.
@@ -29,7 +31,7 @@
 4. Recuperação/alteração de senha, revogação e identificação de dispositivos, cotas, backup/restauração guiados, espaço livre, lixeira e upload retomável.
 5. Indexação EXIF e timeline por data de captura, localização, OCR e pesquisa semântica local; rostos/objetos com modelos opcionais e opt-in. A pesquisa atual é textual.
 6. Metadados de duração/codecs, capas extraídas, descoberta de pastas existentes, séries/temporadas, ordenação manual de playlists, renomear/excluir coleções, compartilhamentos mais granulares e paginação/virtualização para bibliotecas muito grandes.
-7. Validar a unidade WebDAV com o WebClient do Windows, Finder e GVFS em uso prolongado; endereço público fixo sem conta (hoje: túnel rápido muda a cada reinício). Autoatualização assinada, CI em todas as plataformas e auditoria de segurança antes de recomendar exposição externa.
+7. Validar a unidade WebDAV com o WebClient do Windows, Finder e GVFS em uso prolongado; endereço público fixo sem conta (hoje: túnel rápido muda a cada reinício). CI em todas as plataformas e auditoria de segurança antes de recomendar exposição externa. (A autoatualização assinada já existe desde a 0.1.1, pelo apps.gustavolara.pro.)
 
 ## Verificação
 

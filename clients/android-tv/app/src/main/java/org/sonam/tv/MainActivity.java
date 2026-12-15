@@ -17,6 +17,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.Map;
 
 /** A small TV launcher. Playback and pairing use the same audited server API as the web app. */
 public final class MainActivity extends Activity {
@@ -24,6 +25,7 @@ public final class MainActivity extends Activity {
     private String origin;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
+    private Discovery discovery;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -40,17 +42,35 @@ public final class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("Sonam · Sua casa na TV"); title.setTextColor(Color.WHITE); title.setTextSize(29);
         TextView help = new TextView(this);
-        help.setText("Digite o IP que aparece no Sonam do seu PC ou celular.\nExemplo: http://192.168.1.10:8096\nDepois, escolha entrar com código para parear. Segure Voltar para trocar o servidor.");
+        help.setText("Procurando o Sonam na sua rede… Se ele não aparecer, digite o IP mostrado no PC ou celular.\nExemplo: http://192.168.1.10:8096\nDepois, escolha entrar com código para parear. Segure Voltar para trocar o servidor.");
         help.setTextColor(Color.LTGRAY); help.setTextSize(18); help.setPadding(0, 20, 0, 20);
         EditText address = new EditText(this); address.setSingleLine(true); address.setTextColor(Color.WHITE);
         address.setText(getPreferences(MODE_PRIVATE).getString("server", "http://")); address.setInputType(17);
         Button connect = new Button(this); connect.setText("Conectar à minha casa");
         connect.setOnClickListener(v -> { try { connect(address.getText().toString().trim()); } catch (IllegalArgumentException e) { address.setError(e.getMessage()); } });
-        layout.addView(title); layout.addView(help); layout.addView(address); layout.addView(connect);
+        LinearLayout servers = new LinearLayout(this);
+        servers.setOrientation(LinearLayout.VERTICAL);
+        layout.addView(title); layout.addView(help); layout.addView(servers); layout.addView(address); layout.addView(connect);
         setContentView(layout); address.requestFocus();
+        if (discovery != null) discovery.stop();
+        discovery = new Discovery(this, found -> {
+            // Focus the first server found once; later updates keep the user's focus.
+            boolean first = servers.getChildCount() == 0 && !found.isEmpty();
+            servers.removeAllViews();
+            for (Map.Entry<String, String> e : found.entrySet()) {
+                Button b = new Button(this);
+                b.setText("Conectar a " + e.getKey() + "  (" + e.getValue().replace("http://", "") + ")");
+                String origin = e.getValue();
+                b.setOnClickListener(v -> connect(origin));
+                servers.addView(b);
+            }
+            if (first) servers.getChildAt(0).requestFocus();
+        });
+        discovery.start();
     }
 
     private void connect(String value) {
+        if (discovery != null) { discovery.stop(); discovery = null; }
         Uri uri = Uri.parse(value);
         String host = uri.getHost();
         if (host == null || !("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) || uri.getUserInfo() != null || !localHost(host))
@@ -108,5 +128,9 @@ public final class MainActivity extends Activity {
         else super.onBackPressed();
     }
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }
-    @Override protected void onDestroy() { if (web != null) web.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        if (discovery != null) discovery.stop();
+        if (web != null) web.destroy();
+        super.onDestroy();
+    }
 }

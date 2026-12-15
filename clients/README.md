@@ -72,8 +72,8 @@ Limites: precisa do servidor ligado e acessível na mesma rede; o tráfego é **
 Roku usa BrightScript/SceneGraph, não JavaScript ou WebView. O código nativo tem task de rede fora da thread de renderização e transmite o bearer em headers, nunca no endereço do vídeo.
 
 ```sh
-npm ci
-npm run roku:build
+bun install
+bun run roku:build
 ```
 
 O ZIP fica em `artifacts/sonam-roku.zip`. Faça sideload somente pelo modo de desenvolvedor do seu próprio Roku seguindo a [documentação oficial](https://developer.roku.com/dev/docs/developer-setup). Não é um pacote assinado para loja. A biblioteca é uma lista simples de arquivos, sem o layout do cliente Svelte.

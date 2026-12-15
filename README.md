@@ -10,11 +10,11 @@ O projeto se chamava HomeStream. As variáveis `HOMESTREAM_*` continuam aceitas 
 
 ### Windows / Linux com código-fonte
 
-Instale Node.js 24, Rust estável e ferramentas C/C++ para compilar SQLite. No Windows, use as ferramentas de compilação compatíveis com sua instalação do Rust. Para o aplicativo Tauri, siga também os [pré-requisitos oficiais](https://v2.tauri.app/start/prerequisites/).
+Instale [Bun](https://bun.sh), Rust estável e ferramentas C/C++ para compilar SQLite. No Windows, use as ferramentas de compilação compatíveis com sua instalação do Rust. Para o aplicativo Tauri, siga também os [pré-requisitos oficiais](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
-npm ci
-npm run build
+bun install
+bun run build
 cargo run --release --locked --manifest-path server/Cargo.toml
 ```
 
@@ -22,7 +22,7 @@ Abra **http://127.0.0.1:8096** e crie o administrador. A senha precisa ter pelo 
 
 A conta de administrador é criada na primeira tela. No próprio servidor (o computador onde ele roda, ou o app no celular servidor) não se pede nada além de nome e senha. Por outro aparelho da rede, a tela explica e pede a **chave de primeiro acesso**, exibida no terminal/janela do servidor ou em `docker compose logs`. Isso impede que outro aparelho da rede tome um servidor recém-instalado.
 
-Depois de compilar, o executável do servidor funciona sem Node ou Rust instalados. A interface já está embutida nele. O banco e os arquivos ficam em `data/` por padrão. Não coloque `data/` em um diretório servido por outro servidor HTTP.
+Depois de compilar, o executável do servidor funciona sem Bun ou Rust instalados. A interface já está embutida nele. O banco e os arquivos ficam em `data/` por padrão. Não coloque `data/` em um diretório servido por outro servidor HTTP.
 
 ### Linux com Docker
 
@@ -38,8 +38,8 @@ O arquivo `deploy/sonam.service` é uma alternativa para um binário Linux insta
 ### Aplicativo desktop Tauri
 
 ```sh
-npm run desktop:dev
-npm run desktop:build
+bun run desktop:dev
+bun run desktop:build
 ```
 
 O aplicativo inicia o mesmo servidor na porta 8096 e abre a interface. Os dados ficam no diretório de dados do aplicativo do sistema, separado do `data/` da execução por terminal. Mantenha o aplicativo aberto para servir mídia. Não execute dois servidores na mesma porta. Os instaladores são gerados em `src-tauri/target/release/bundle/`; uma compilação com `--debug` vai para `target/debug/bundle/`.
@@ -67,7 +67,7 @@ O código expira em cinco minutos. A sessão permanece por até 30 dias, até sa
 - **Domínio próprio:** túnel nomeado ou proxy reverso com TLS e `SONAM_PUBLIC_HOST`.
 
 - **Android TV / Fire TV:** projeto em `clients/android-tv`, com launcher de TV, controle por D-pad, cookies persistidos e reprodução pelo WebView do aparelho. Leia [clients/README.md](clients/README.md) para compilar e instalar o APK.
-- **Roku:** cliente próprio em BrightScript/SceneGraph em `clients/roku`, com entrada de IP, PIN, sessão lembrada, lista de mídia e players nativos. Não usa WebView/Tauri. `npm run roku:build` gera o ZIP para sideload em modo de desenvolvedor. Ainda requer validação em Roku físico.
+- **Roku:** cliente próprio em BrightScript/SceneGraph em `clients/roku`, com entrada de IP, PIN, sessão lembrada, lista de mídia e players nativos. Não usa WebView/Tauri. `bun run roku:build` gera o ZIP para sideload em modo de desenvolvedor. Ainda requer validação em Roku físico.
 - **iPhone / iPad (iOS 15+):** cliente nativo SwiftUI + WKWebView em `clients/ios`, com tela de endereço do servidor (IP da rede local ou `sonam.local`), sessão lembrada, upload de fotos e música com a tela bloqueada. É só cliente: não roda servidor no iPhone. O `.ipa` sem assinatura é gerado pelo GitHub Actions e instalado por sideload; veja [clients/README.md](clients/README.md#ios).
 - **Celular como cliente:** o navegador funciona como cliente em qualquer celular.
 - **Celular antigo como servidor (Android 7.0+):** o app em `clients/android` embute o mesmo servidor Rust e o mantém em um serviço em primeiro plano, com a interface dentro do próprio app (sem navegador separado). Veja [Servidor no Android](#servidor-no-android).
@@ -86,7 +86,7 @@ Compilar (requer Rust, Android NDK, SDK 36 e JDK 17/21):
 
 ```sh
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-npm ci && npm run build
+bun install && bun run build
 python scripts/android-rust.py            # arm64-v8a + armeabi-v7a (celulares 32-bit antigos)
 cd clients/android && ./gradlew assembleDebug
 ```
@@ -139,6 +139,14 @@ A pesquisa encontra nome e gênero/categoria. A ordenação usa data de envio ou
 
 O administrador cria contas, permite ou proíbe uploads e bloqueia gêneros ou coleções por perfil. Um arquivo em uma coleção bloqueada continua bloqueado quando aparece em outra coleção permitida. Listagem, pesquisa, player, miniatura e conversão aplicam as mesmas regras no servidor. Gêneros exigem classificação pelo administrador: **não existe detecção automática de conteúdo inadequado**.
 
+## Assistir junto, offline e torrents
+
+**Assistir junto:** no player de vídeo, “Assistir junto” cria uma sala com código de 6 letras e um link `/?party=CÓDIGO`. Quem entra (cada um com o próprio perfil e as próprias restrições) fica sincronizado: play, pausa, busca e velocidade valem para todos, com correção automática de atraso acima de meio segundo. As salas ficam só na memória do servidor.
+
+**Neste aparelho:** em um vídeo ou música, “Guardar neste aparelho” baixa o arquivo para o navegador (IndexedDB), em partes que continuam de onde pararam. Quando há cópia local da mesma versão, ela é usada no lugar do streaming. Cada aparelho tem seu limite de espaço (padrão 5 GB); ao passar dele, saem primeiro os tocados há mais tempo. Sem conexão com a casa, o app abre direto nos downloads (o app em si fica guardado só em HTTPS ou localhost), e as posições assistidas são enviadas quando a conexão volta. Cópias de arquivos que o perfil deixou de ver são apagadas na próxima sincronização.
+
+**Torrents** (só na versão para computador/servidor, não no celular): o administrador, ou um perfil com a permissão “downloads por torrent”, cola um link magnet ou envia um `.torrent`. O servidor lê o tamanho primeiro e recusa o que não cabe na cota do perfil ou no disco. Ao terminar, só fotos, músicas e vídeos reconhecidos pelo conteúdo entram em `Vídeos/`, `Músicas/` ou `Fotos/`; executáveis e qualquer outro tipo são descartados. O servidor não fica compartilhando (seeding) o que terminou, não abre porta no roteador e não usa UPnP. **O Sonam não busca, não indexa e não sugere torrents**: você é responsável pelo que baixa e deve baixar apenas o que tem direito.
+
 ## Reprodução e GPU
 
 O padrão é **direct play**: transferência do original com HTTP Range. O aparelho que assiste decodifica, usando seus próprios codecs e sua aceleração quando disponíveis. Um servidor antigo consegue servir um vídeo compatível sem recodificá-lo. Isso não transfere magicamente um codec incompatível ao cliente.
@@ -161,21 +169,32 @@ O modo compatível é inicial: permite iniciar no ponto já assistido, mas não 
 | `SONAM_CLOUDFLARED` | `cloudflared` | Executável usado pelo link para fora de casa |
 | `SONAM_GOOGLE_CLIENT_ID` | Vazio | ID do cliente OAuth (TV/entrada limitada) para o backup no Google Drive; substitui o salvo em Configurações |
 | `SONAM_GOOGLE_CLIENT_SECRET` | Vazio | Chave secreta desse cliente |
+| `SONAM_TUNNEL_PORT` | `8097` | Porta local do túnel Cloudflare com endereço fixo |
+| `SONAM_LOGIN_ATTEMPTS` | `8` | Tentativas de login por minuto e endereço |
+| `SONAM_TORRENTS` | Ligado | `off` desliga os downloads por torrent |
+| `SONAM_TORRENT_LIMIT_KBPS` | Sem limite | Velocidade máxima de download dos torrents (KB/s) |
+| `SONAM_TORRENT_UPLOAD_KBPS` | `4` | Envio máximo aos outros participantes enquanto baixa (KB/s) |
+| `SONAM_TORRENT_DHT` | Ligado | `off` desliga a DHT (só links com peers/trackers funcionam) |
 
 A conexão HTTP é destinada a uma rede local confiável. Para redes compartilhadas ou acesso externo, use TLS em proxy reverso e restrição de rede. O servidor não configura firewall nem encaminhamento de portas; o acesso pela internet só existe se o administrador ativar o link Cloudflare. Tokens nativos e cookies HTTP podem ser interceptados em uma rede sem proteção. Não há promessa de invulnerabilidade: consulte [SECURITY.md](SECURITY.md).
 
-Faça backup com o servidor parado: copie todo o diretório de dados, incluindo banco, originais e miniaturas. Não copie apenas o arquivo SQLite enquanto o banco estiver em modo WAL ativo. Exclusão de arquivo é permanente nesta versão; a interface pede confirmação.
+**Backup guiado** (Conta › Backup guiado): baixa uma cópia consistente do banco (perfis, coleções, progresso e configurações) sem parar o servidor e mostra a pasta `drive` a copiar. Para restaurar, coloque o banco como `library.sqlite3` e a pasta como `drive` no diretório de dados. Também vale copiar todo o diretório de dados com o servidor parado. Não copie só o arquivo SQLite com o servidor rodando (modo WAL).
+
+**Lixeira:** excluir pelo app move o arquivo para a lixeira por 30 dias (Conta › Lixeira), e ele volta com as mesmas coleções e posições. Arquivos apagados direto na unidade de rede não passam pela lixeira.
 
 ## Desenvolvimento e verificação
 
 ```sh
-npm run check
-npm run build
+bun run check
+bun run test:unit          # Vitest (src/**/*.test.ts)
+bun run build
 cargo fmt --check --manifest-path server/Cargo.toml
-npm test
+bun run test               # cargo test (servidor, migrações)
 cargo build --manifest-path server/Cargo.toml
 python -X utf8 scripts/smoke.py
-npm run roku:build
+bunx playwright install chromium   # uma vez
+bun run test:ui            # Playwright (tests/e2e), sobe um servidor descartável
+bun run roku:build
 ```
 
 O teste HTTP usa um diretório temporário e a porta 18096. Não acessa a biblioteca real. `--serve` mantém uma biblioteca descartável para verificar a interface; as credenciais de teste são exibidas no terminal e só pertencem à instância temporária. Encerre com Ctrl+C.

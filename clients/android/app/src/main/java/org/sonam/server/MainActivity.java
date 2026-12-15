@@ -321,7 +321,9 @@ public final class MainActivity extends Activity {
             web.setDownloadListener((url, agent, disposition, mime, length) ->
                     Toast.makeText(this, "Este download é para o computador. Abra o Sonam nele.", Toast.LENGTH_LONG).show());
             content.addView(web, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            web.loadUrl(ORIGIN + "/");
+            // The first account needs the setup key even here: hand it to our own
+            // WebView only (the page strips it from the address bar).
+            web.loadUrl(ORIGIN + "/#setup=" + Prefs.setupToken(this));
         } else {
             web.reload();
         }

@@ -1,18 +1,18 @@
 use argon2::{
-    password_hash::{rand_core::OsRng, SaltString},
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
+    password_hash::{SaltString, rand_core::OsRng},
 };
 use axum::{
+    Json, Router,
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{any, get, post, put},
-    Json, Router,
 };
 use rand::Rng;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -25,10 +25,17 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
+pub mod account;
 pub mod cloud;
 pub mod drive;
+pub mod migrations;
 pub mod net;
+pub mod party;
 pub mod photo;
+pub mod storage;
+pub mod torrent;
+pub mod trash;
+pub mod uploads;
 
 /// Cached thumbnail. The "-o" suffix marks thumbnails generated with EXIF
 /// orientation applied; older unrotated caches are simply ignored.
@@ -44,7 +51,18 @@ pub struct AppState {
     db: Arc<Mutex<Connection>>,
     root: PathBuf,
     setup_token: String,
+    /// Requests from 127.0.0.1 count as "the server owner" (desktop, terminal).
+    /// Off on the phone server, where any installed app can reach loopback.
+    trust_loopback: bool,
+    /// Sign-in attempts per minute and address (`SONAM_LOGIN_ATTEMPTS`, default 8).
+    attempt_limit: u32,
     attempts: Arc<Mutex<HashMap<String, (i64, u32)>>>,
+    /// Resumable uploads with a PATCH in progress.
+    active_uploads: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// "Assistir junto" rooms (memory only).
+    party: party::Shared,
+    /// Torrent engine, created on first use.
+    torrents: torrent::Shared,
     uploads: Arc<tokio::sync::Semaphore>,
     converters: Arc<tokio::sync::Semaphore>,
     encoder: Arc<tokio::sync::OnceCell<Option<String>>>,
@@ -120,6 +138,8 @@ struct User {
     name: String,
     admin: bool,
     can_upload: bool,
+    #[serde(default)]
+    can_torrent: bool,
     blocked_genres: Vec<String>,
     blocked_collections: Vec<String>,
 }
@@ -131,10 +151,13 @@ fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
         can_upload: r.get(3)?,
         blocked_genres: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
         blocked_collections: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+        can_torrent: r.get(6)?,
     })
 }
-const USER_COLS: &str = "u.id,u.name,u.admin,u.can_upload,u.blocked_genres,u.blocked_collections";
-fn authenticate(s: &AppState, h: &HeaderMap) -> ApiResult<User> {
+const USER_COLS: &str =
+    "u.id,u.name,u.admin,u.can_upload,u.blocked_genres,u.blocked_collections,u.can_torrent";
+/// Raw session token from the bearer header or the session cookie.
+fn session_token(h: &HeaderMap) -> Option<&str> {
     let bearer = h
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -146,10 +169,19 @@ fn authenticate(s: &AppState, h: &HeaderMap) -> ApiResult<User> {
             v.split(';')
                 .find_map(|p| p.trim().strip_prefix("hs_session="))
         });
-    let t = bearer
-        .or(cookie)
-        .ok_or(error(StatusCode::UNAUTHORIZED, "Entre na sua biblioteca"))?;
-    s.db.lock().unwrap().query_row(&format!("SELECT {USER_COLS} FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token=? AND s.expires>?"), params![digest(t),now()], user_row).map_err(|_|error(StatusCode::UNAUTHORIZED,"Sessão expirada. Entre novamente"))
+    bearer.or(cookie)
+}
+fn authenticate(s: &AppState, h: &HeaderMap) -> ApiResult<User> {
+    let t = session_token(h).ok_or(error(StatusCode::UNAUTHORIZED, "Entre na sua biblioteca"))?;
+    let t = digest(t);
+    let db = s.db.lock().unwrap();
+    let u = db.query_row(&format!("SELECT {USER_COLS} FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token=? AND s.expires>?"), params![t,now()], user_row).map_err(|_|error(StatusCode::UNAUTHORIZED,"Sessão expirada. Entre novamente"))?;
+    // "Last used" for the devices list, written at most every 5 minutes.
+    let _ = db.execute(
+        "UPDATE sessions SET last_seen=?1 WHERE token=?2 AND last_seen<?1-300",
+        params![now(), t],
+    );
+    Ok(u)
 }
 fn admin(s: &AppState, h: &HeaderMap) -> ApiResult<User> {
     let u = authenticate(s, h)?;
@@ -166,7 +198,7 @@ fn throttle(s: &AppState, key: String) -> ApiResult<()> {
     map.retain(|_, v| now() - v.0 < 60);
     let v = map.entry(key).or_insert((now(), 0));
     v.1 += 1;
-    if v.1 > 8 {
+    if v.1 > s.attempt_limit {
         return Err(error(
             StatusCode::TOO_MANY_REQUESTS,
             "Muitas tentativas. Aguarde um minuto",
@@ -179,8 +211,16 @@ fn session(s: &AppState, uid: &str, h: &HeaderMap) -> ApiResult<(HeaderMap, Stri
     let db = s.db.lock().unwrap();
     db.execute("DELETE FROM sessions WHERE expires<?", [now()])?;
     db.execute(
-        "INSERT INTO sessions VALUES(?,?,?)",
-        params![digest(&t), uid, now() + 86400 * 30],
+        "INSERT INTO sessions(token,user_id,expires,id,device,created,last_seen) VALUES(?,?,?,?,?,?,?)",
+        params![
+            digest(&t),
+            uid,
+            now() + 86400 * 30,
+            hex::encode(rand::random::<[u8; 16]>()),
+            account::device_label(h),
+            now(),
+            now()
+        ],
     )?;
     let secure = h
         .get(header::ORIGIN)
@@ -214,21 +254,6 @@ fn set_setting(s: &AppState, key: &str, value: &str) -> ApiResult<()> {
     )?;
     Ok(())
 }
-fn migrate(db: &Connection) -> rusqlite::Result<()> {
-    let has_path = db
-        .prepare("SELECT 1 FROM pragma_table_info('media') WHERE name='path'")?
-        .exists([])?;
-    if !has_path {
-        db.execute_batch(
-            "ALTER TABLE media ADD COLUMN path TEXT;
-             ALTER TABLE media ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0;",
-        )?;
-    }
-    db.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS media_path ON media(path) WHERE path IS NOT NULL;",
-    )?;
-    cloud::migrate(db)
-}
 
 /// `SONAM_<key>`, falling back to the pre-rename `HOMESTREAM_<key>` so
 /// existing installs (service files, compose, scripts) keep working.
@@ -242,8 +267,29 @@ pub fn env_var_os(key: &str) -> Option<std::ffi::OsString> {
         .or_else(|| std::env::var_os(format!("HOMESTREAM_{key}")))
 }
 
-
+/// How the embedding app runs the server.
+pub struct Options {
+    /// Treat 127.0.0.1 as the owner (no setup key on the first account).
+    /// The phone server turns it off: every installed app can reach loopback.
+    pub trust_loopback: bool,
+    /// Fixed setup key; random when `None`.
+    pub setup_token: Option<String>,
+}
+impl Options {
+    pub fn from_env() -> Self {
+        Options {
+            trust_loopback: crate::env_var("TRUST_LOOPBACK").as_deref() != Ok("off"),
+            setup_token: crate::env_var("SETUP_TOKEN").ok(),
+        }
+    }
+}
 pub fn state(root: PathBuf) -> Result<AppState, Box<dyn std::error::Error + Send + Sync>> {
+    state_with(root, Options::from_env())
+}
+pub fn state_with(
+    root: PathBuf,
+    opts: Options,
+) -> Result<AppState, Box<dyn std::error::Error + Send + Sync>> {
     std::fs::create_dir_all(root.join("media"))?;
     std::fs::create_dir_all(root.join("thumbnails"))?;
     drive::prepare(&root)?;
@@ -254,17 +300,33 @@ pub fn state(root: PathBuf) -> Result<AppState, Box<dyn std::error::Error + Send
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let db = Connection::open(root.join("library.sqlite3"))?;
-    db.execute_batch(include_str!("schema.sql"))?;
-    migrate(&db)?;
-    let setup_token = crate::env_var("SETUP_TOKEN").unwrap_or_else(|_| token());
+    let file = root.join("library.sqlite3");
+    let mut db = Connection::open(&file)?;
+    migrations::configure(&db)?;
+    let applied = migrations::run(&mut db, Some(&file))?;
+    if !applied.is_empty() {
+        println!("Banco atualizado (migrações {applied:?})");
+    }
+    let setup_token = opts
+        .setup_token
+        .filter(|t| t.len() >= 16)
+        .unwrap_or_else(token);
     if db.query_row("SELECT count(*) FROM users", [], |r| r.get::<_, u32>(0))? == 0 {
         println!("Chave para configurar pela rede: {setup_token}");
     }
     let s = AppState {
         db: Arc::new(Mutex::new(db)),
         setup_token,
+        trust_loopback: opts.trust_loopback,
+        attempt_limit: crate::env_var("LOGIN_ATTEMPTS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(8),
         attempts: Default::default(),
+        active_uploads: Default::default(),
+        party: Default::default(),
+        torrents: Default::default(),
         uploads: Arc::new(tokio::sync::Semaphore::new(2)),
         converters: Arc::new(tokio::sync::Semaphore::new(1)),
         encoder: Default::default(),
@@ -280,6 +342,9 @@ pub fn state(root: PathBuf) -> Result<AppState, Box<dyn std::error::Error + Send
         root,
     };
     drive::adopt_uploads(&s);
+    // Unfinished resumable uploads survive restarts; only expired ones go.
+    uploads::sweep(&s)?;
+    trash::purge_old(&s)?;
     Ok(s)
 }
 pub async fn serve(
@@ -307,6 +372,7 @@ pub async fn run(
         s.root.display()
     );
     let scanner = tokio::spawn(drive::scanner(s.clone()));
+    torrent::boot(&s);
     // Short address: also answer on port 80 when it is free and allowed, so
     // `http://sonam` and `\\sonam\dav` work without ":8096".
     // Phones and non-root Linux cannot open it; then only the main port is used.
@@ -354,6 +420,19 @@ pub fn router(s: AppState) -> Router {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))
+        .route(
+            "/api/me/devices",
+            get(account::devices).delete(account::revoke_others),
+        )
+        .route(
+            "/api/me/devices/{id}",
+            axum::routing::delete(account::revoke),
+        )
+        .route("/api/me/password", post(account::change_password))
+        .route("/api/me/storage", get(storage::mine))
+        .route("/api/storage/users", get(storage::all))
+        .route("/api/users/{id}/password", put(account::reset_password))
+        .route("/api/users/{id}/quota", put(storage::set_quota))
         .route("/api/users", get(users).post(create_user))
         .route("/api/users/{id}", put(update_user))
         .route(
@@ -365,12 +444,43 @@ pub fn router(s: AppState) -> Router {
                     usize::try_from(64u64 << 30).unwrap_or(usize::MAX),
                 )),
         )
+        .route(
+            "/api/uploads",
+            post(uploads::create).options(uploads::options),
+        )
+        .route(
+            "/api/uploads/{id}",
+            axum::routing::head(uploads::head)
+                .patch(uploads::patch)
+                .delete(uploads::terminate)
+                .layer(DefaultBodyLimit::max(
+                    usize::try_from(64u64 << 30).unwrap_or(usize::MAX),
+                )),
+        )
+        .route("/api/party", post(party::create))
+        .route("/api/party/{code}", get(party::info))
+        .route("/api/party/{code}/ws", get(party::ws))
         .route("/api/media/{id}", put(update_media).delete(delete_media))
         .route("/api/media/{id}/stream", get(stream))
         .route("/api/media/{id}/compatible", get(compatible))
         .route("/api/media/{id}/thumbnail", get(thumbnail))
         .route("/api/media/{id}/details", get(details))
         .route("/api/media/{id}/progress", put(progress))
+        .route("/api/progress/batch", put(progress_batch))
+        .route(
+            "/api/torrents",
+            get(torrent::list)
+                .post(torrent::add)
+                .layer(DefaultBodyLimit::max(9 * 1024 * 1024)),
+        )
+        .route("/api/torrents/{id}", axum::routing::delete(torrent::remove))
+        .route("/api/trash", get(trash::list).delete(trash::empty))
+        .route("/api/trash/{id}", axum::routing::delete(trash::remove))
+        .route("/api/trash/{id}/restore", post(trash::restore))
+        .route("/api/backup", get(trash::backup_status))
+        .route("/api/backup/database", get(trash::backup_database))
+        .route("/api/torrents/{id}/pause", post(torrent::pause))
+        .route("/api/torrents/{id}/resume", post(torrent::resume))
         .route("/api/collections", get(collections).post(create_collection))
         .route(
             "/api/collections/{id}/items/{media}",
@@ -484,6 +594,7 @@ async fn static_asset(req: Request) -> Response {
 async fn status(
     State(s): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
     let setup =
         s.db.lock()
@@ -492,7 +603,7 @@ async fn status(
     Ok(Json(
         // `local`: this request comes from the server machine itself, where the
         // first account can be created without the setup key.
-        serde_json::json!({"setup":setup,"version":env!("CARGO_PKG_VERSION"),"name":net::name(&s),"local":addr.ip().is_loopback(),"port":s.net.lock().unwrap().port}),
+        serde_json::json!({"setup":setup,"version":env!("CARGO_PKG_VERSION"),"name":net::name(&s),"local":local_request(&s, &addr, &h),"port":s.net.lock().unwrap().port}),
     ))
 }
 #[derive(Deserialize)]
@@ -500,6 +611,39 @@ struct Credentials {
     name: String,
     password: String,
     setup_token: Option<String>,
+}
+/// The request comes from the server machine itself, typed by its owner: a
+/// trusted loopback connection, addressed to a loopback host, not forwarded by
+/// a proxy on the same machine (tailscale serve, Caddy, nginx, cloudflared),
+/// which would make remote visitors look local.
+fn local_request(s: &AppState, addr: &SocketAddr, h: &HeaderMap) -> bool {
+    if !s.trust_loopback || !addr.ip().is_loopback() {
+        return false;
+    }
+    const FORWARDED: [&str; 6] = [
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-real-ip",
+        "cf-connecting-ip",
+        "tailscale-user-login",
+    ];
+    if FORWARDED.iter().any(|k| h.contains_key(*k)) {
+        return false;
+    }
+    let host = h
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let bare = host
+        .parse::<SocketAddr>()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| host.rsplit_once(':').map_or(host, |x| x.0).to_string());
+    bare == "localhost"
+        || bare
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 fn valid_password(p: &str) -> ApiResult<()> {
     if p.len() < 10 || p.len() > 256 {
@@ -525,7 +669,7 @@ async fn setup(
     Json(c): Json<Credentials>,
 ) -> ApiResult<impl IntoResponse> {
     throttle(&s, addr.ip().to_string())?;
-    if !addr.ip().is_loopback() && c.setup_token.as_deref() != Some(&s.setup_token) {
+    if !local_request(&s, &addr, &h) && c.setup_token.as_deref() != Some(&s.setup_token) {
         return Err(error(
             StatusCode::FORBIDDEN,
             "Para configurar pela rede, informe a chave exibida no terminal do servidor",
@@ -627,6 +771,8 @@ struct NewUser {
     name: String,
     password: String,
     can_upload: bool,
+    #[serde(default)]
+    can_torrent: bool,
     blocked_genres: Vec<String>,
     blocked_collections: Vec<String>,
 }
@@ -642,14 +788,15 @@ async fn create_user(
     s.db.lock()
         .unwrap()
         .execute(
-            "INSERT INTO users VALUES(?,?,?,0,?,?,?)",
+            "INSERT INTO users(id,name,password,admin,can_upload,blocked_genres,blocked_collections,can_torrent) VALUES(?,?,?,0,?,?,?,?)",
             params![
                 id(),
                 name,
                 hash,
                 c.can_upload,
                 serde_json::to_string(&c.blocked_genres).unwrap(),
-                serde_json::to_string(&c.blocked_collections).unwrap()
+                serde_json::to_string(&c.blocked_collections).unwrap(),
+                c.can_torrent
             ],
         )
         .map_err(|_| bad("Esse nome já está em uso"))?;
@@ -658,6 +805,8 @@ async fn create_user(
 #[derive(Deserialize)]
 struct UserPolicy {
     can_upload: bool,
+    #[serde(default)]
+    can_torrent: bool,
     blocked_genres: Vec<String>,
     blocked_collections: Vec<String>,
 }
@@ -668,7 +817,7 @@ async fn update_user(
     Json(p): Json<UserPolicy>,
 ) -> ApiResult<Json<serde_json::Value>> {
     admin(&s, &h)?;
-    let n=s.db.lock().unwrap().execute("UPDATE users SET can_upload=?,blocked_genres=?,blocked_collections=? WHERE id=? AND admin=0",params![p.can_upload,serde_json::to_string(&p.blocked_genres).unwrap(),serde_json::to_string(&p.blocked_collections).unwrap(),uid])?;
+    let n=s.db.lock().unwrap().execute("UPDATE users SET can_upload=?,can_torrent=?,blocked_genres=?,blocked_collections=? WHERE id=? AND admin=0",params![p.can_upload,p.can_torrent,serde_json::to_string(&p.blocked_genres).unwrap(),serde_json::to_string(&p.blocked_collections).unwrap(),uid])?;
     if n == 0 {
         return Err(bad("Perfil inexistente ou administrador"));
     }
@@ -692,9 +841,16 @@ struct Media {
     cloud_only: bool,
     /// Google Drive copy: "ok" (matches), "outdated" (changed since), none.
     backup: Option<String>,
+    /// Changes when the file's bytes change (size + modification time), so a
+    /// copy saved on a device can tell it is stale.
+    #[serde(default)]
+    version: String,
+    /// When this profile's position was last saved (server clock, s).
+    #[serde(default)]
+    progress_updated: i64,
 }
 /// Columns read by `media_row`; `?1` is the user id for progress.
-const MEDIA_SELECT: &str = "SELECT m.id,m.name,m.kind,m.mime,m.size,m.genre,m.created,coalesce(p.seconds,0),m.path,m.cloud_only,CASE WHEN c.id IS NULL THEN NULL WHEN c.lost=0 AND c.size=m.size AND c.mtime=m.mtime THEN 'ok' ELSE 'outdated' END FROM media m LEFT JOIN progress p ON p.media_id=m.id AND p.user_id=?1 LEFT JOIN cloud c ON c.key='m:'||m.id";
+const MEDIA_SELECT: &str = "SELECT m.id,m.name,m.kind,m.mime,m.size,m.genre,m.created,coalesce(p.seconds,0),m.path,m.cloud_only,CASE WHEN c.id IS NULL THEN NULL WHEN c.lost=0 AND c.size=m.size AND c.mtime=m.mtime THEN 'ok' ELSE 'outdated' END,m.mtime,coalesce(p.updated,0) FROM media m LEFT JOIN progress p ON p.media_id=m.id AND p.user_id=?1 LEFT JOIN cloud c ON c.key='m:'||m.id";
 fn visible(u: &User, genre: &str, collections: &[String]) -> bool {
     u.admin
         || (!u
@@ -746,6 +902,8 @@ fn media_row(r: &rusqlite::Row) -> rusqlite::Result<Media> {
         path: r.get(8)?,
         cloud_only: r.get(9)?,
         backup: r.get(10)?,
+        version: format!("{}-{}", r.get::<_, i64>(4)?, r.get::<_, i64>(11)?),
+        progress_updated: r.get(12)?,
     })
 }
 #[derive(Deserialize)]
@@ -754,45 +912,68 @@ struct Filter {
     kind: Option<String>,
     collection: Option<String>,
     sort: Option<String>,
+    /// Page size (max 500). Without it the whole library is returned, as
+    /// older clients expect.
+    limit: Option<usize>,
+    offset: Option<usize>,
 }
 async fn list_media(
     State(s): State<AppState>,
     h: HeaderMap,
     Query(f): Query<Filter>,
-) -> ApiResult<Json<Vec<Media>>> {
+) -> ApiResult<(HeaderMap, Json<Vec<Media>>)> {
     let u = authenticate(&s, &h)?;
-    let db = s.db.lock().unwrap();
-    // The library shows what is on this server; Drive-only items are listed
-    // by the Google Drive view.
-    let mut stmt = db.prepare(&format!(
-        "{MEDIA_SELECT} WHERE m.cloud_only=0 ORDER BY m.created DESC,m.id"
-    ))?;
-    let rows = stmt
-        .query_map([&u.id], media_row)?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut out = Vec::new();
-    let search = f.q.unwrap_or_default().to_lowercase();
-    for mut m in rows {
-        m.collections = db
-            .prepare("SELECT collection_id FROM collection_items WHERE media_id=?")?
-            .query_map([&m.id], |r| r.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-        if visible(&u, &m.genre, &m.collections)
-            && f.kind.as_ref().is_none_or(|k| k == &m.kind)
-            && f.collection
-                .as_ref()
-                .is_none_or(|c| m.collections.contains(c))
-            && format!("{} {}", m.name, m.genre)
-                .to_lowercase()
-                .contains(&search)
-        {
-            out.push(m);
+    let rows = {
+        let db = s.db.lock().unwrap();
+        // The library shows what is on this server; Drive-only items are listed
+        // by the Google Drive view.
+        let mut stmt = db.prepare_cached(&format!(
+            "{MEDIA_SELECT} WHERE m.cloud_only=0 ORDER BY m.created DESC,m.id"
+        ))?;
+        let mut rows = stmt
+            .query_map([&u.id], media_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        // One query for every membership instead of one per file.
+        let mut members: HashMap<String, Vec<String>> = HashMap::new();
+        let mut q = db.prepare_cached("SELECT media_id, collection_id FROM collection_items")?;
+        for pair in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (m, c) = pair?;
+            members.entry(m).or_default().push(c);
         }
-    }
+        for m in &mut rows {
+            m.collections = members.remove(&m.id).unwrap_or_default();
+        }
+        rows
+    };
+    let search = f.q.unwrap_or_default().to_lowercase();
+    let mut out: Vec<Media> = rows
+        .into_iter()
+        .filter(|m| {
+            visible(&u, &m.genre, &m.collections)
+                && f.kind.as_ref().is_none_or(|k| k == &m.kind)
+                && f.collection
+                    .as_ref()
+                    .is_none_or(|c| m.collections.contains(c))
+                && (search.is_empty()
+                    || format!("{} {}", m.name, m.genre)
+                        .to_lowercase()
+                        .contains(&search))
+        })
+        .collect();
     if f.sort.as_deref() == Some("name") {
         out.sort_by_key(|m| m.name.to_lowercase());
     }
-    Ok(Json(out))
+    let mut headers = HeaderMap::new();
+    headers.insert("x-total-count", out.len().into());
+    if let Some(limit) = f.limit {
+        let offset = f.offset.unwrap_or(0).min(out.len());
+        out = out
+            .into_iter()
+            .skip(offset)
+            .take(limit.clamp(1, 500))
+            .collect();
+    }
+    Ok((headers, Json(out)))
 }
 // Allowlist of passive media containers. Never accept HTML, SVG or executable files.
 fn sniff(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
@@ -855,6 +1036,12 @@ async fn upload(
             "Dois envios em andamento. Tente novamente em instantes",
         )
     })?;
+    let incoming = h
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    storage::check_room(&s, &u, incoming)?;
     let mut out = vec![];
     while let Some(mut field) = multipart
         .next_field()
@@ -879,6 +1066,8 @@ async fn upload(
         }
         file.sync_all().await?;
         drop(file);
+        // Chunked uploads have no Content-Length: check the real size too.
+        storage::check_room(&s, &u, 0)?;
         let mut probe = tokio::fs::File::open(&partial.0).await?;
         let mut bytes = [0u8; 64];
         let n = probe.read(&mut bytes).await?;
@@ -901,10 +1090,40 @@ async fn upload(
     }
     Ok(Json(out))
 }
+#[derive(Deserialize, Default)]
+struct StreamQuery {
+    /// `?download=1`: save to the device instead of playing inline.
+    download: Option<String>,
+}
+/// `attachment` with the original name (RFC 6266 / 5987).
+fn attachment(name: &str) -> String {
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
 async fn stream(
     State(s): State<AppState>,
     h: HeaderMap,
     Path(mid): Path<String>,
+    Query(q): Query<StreamQuery>,
     req: Request,
 ) -> ApiResult<Response> {
     let u = authenticate(&s, &h)?;
@@ -920,9 +1139,17 @@ async fn stream(
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, m.mime.parse().unwrap());
-    response
-        .headers_mut()
-        .insert(header::CONTENT_DISPOSITION, "inline".parse().unwrap());
+    let disposition = if q.download.is_some_and(|v| v == "1" || v == "true") {
+        attachment(&m.name)
+    } else {
+        "inline".into()
+    };
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        disposition
+            .parse()
+            .unwrap_or(header::HeaderValue::from_static("attachment")),
+    );
     Ok(response)
 }
 async fn thumbnail(
@@ -1084,19 +1311,48 @@ async fn delete_media(
 ) -> ApiResult<Json<serde_json::Value>> {
     let u = admin(&s, &h)?;
     let m = media_one(&s, &u, &mid)?;
-    match tokio::fs::remove_file(media_file(&s, &m)?).await {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-        _ => {}
-    }
-    let _ = tokio::fs::remove_file(thumb_path(&s.root, &m.id)).await;
-    s.db.lock()
-        .unwrap()
-        .execute("DELETE FROM media WHERE id=?", [&m.id])?;
-    Ok(Json(serde_json::json!({"ok":true})))
+    // Goes to the trash for 30 days (restorable with collections and progress).
+    let from = media_file(&s, &m).ok();
+    let _guard = s.scanning.lock().unwrap_or_else(|e| e.into_inner());
+    trash::put(&s, &m, from, &u.id)?;
+    Ok(Json(serde_json::json!({"ok":true,"trash":true})))
 }
 #[derive(Deserialize)]
 struct Progress {
     seconds: f64,
+}
+#[derive(Deserialize)]
+struct OfflineProgress {
+    media_id: String,
+    seconds: f64,
+    /// When it was watched, by the device clock (s). Clamped to "now".
+    updated: i64,
+}
+/// Positions saved while offline. Last write wins per file: a newer position
+/// saved on another device is kept. Unknown or forbidden files are skipped.
+async fn progress_batch(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(list): Json<Vec<OfflineProgress>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let u = authenticate(&s, &h)?;
+    if list.len() > 1000 {
+        return Err(bad("Envie até 1000 posições por vez"));
+    }
+    let mut applied = 0;
+    for p in list {
+        if !p.seconds.is_finite() || p.seconds < 0.0 || media_one(&s, &u, &p.media_id).is_err() {
+            continue;
+        }
+        let when = p.updated.clamp(0, now());
+        applied += s.db.lock().unwrap().execute(
+            "INSERT INTO progress(user_id,media_id,seconds,updated) VALUES(?,?,?,?)
+             ON CONFLICT(user_id,media_id) DO UPDATE SET seconds=excluded.seconds,updated=excluded.updated
+             WHERE excluded.updated >= progress.updated",
+            params![u.id, p.media_id, p.seconds, when],
+        )?;
+    }
+    Ok(Json(serde_json::json!({"ok":true,"applied":applied})))
 }
 async fn progress(
     State(s): State<AppState>,
@@ -1274,6 +1530,9 @@ struct Settings {
     tunnel: Option<bool>,
     /// Own domain / public address, e.g. "https://casa.duckdns.org" ("" clears).
     public_url: Option<String>,
+    /// Fixed Cloudflare tunnel: connector token ("" clears) and public hostname.
+    tunnel_token: Option<String>,
+    tunnel_host: Option<String>,
 }
 async fn settings(State(s): State<AppState>, h: HeaderMap) -> ApiResult<Json<serde_json::Value>> {
     admin(&s, &h)?;
@@ -1312,6 +1571,10 @@ async fn settings(State(s): State<AppState>, h: HeaderMap) -> ApiResult<Json<ser
             "available": net::cloudflared_available().await,
             "enabled": setting(&s, "tunnel").as_deref() == Some("true"),
             "status": s.net.lock().unwrap().tunnel.clone(),
+            // The token is a secret: only say whether it is there.
+            "named": setting(&s, "tunnel_token").is_some_and(|t| !t.is_empty()),
+            "host": setting(&s, "tunnel_host").unwrap_or_default(),
+            "port": net::tunnel_port(),
         },
         "drive": {
             "path": drive::root(&s).to_string_lossy(),
@@ -1352,6 +1615,33 @@ async fn save_settings(
             ));
         }
         set_setting(&s, "public_url", &url)?;
+    }
+    let mut restart = false;
+    if let Some(host) = c.tunnel_host {
+        let host = host
+            .trim()
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_lowercase();
+        if !host.is_empty() && !net::valid_hostname(&host) {
+            return Err(bad("Use só o nome, como casa.seudominio.com.br"));
+        }
+        set_setting(&s, "tunnel_host", &host)?;
+        restart = true;
+    }
+    if let Some(token) = c.tunnel_token {
+        // Accept the whole "cloudflared service install <token>" line too.
+        let token = token.split_whitespace().last().unwrap_or("");
+        if token.len() > 4096 || token.chars().any(|c| c.is_control()) {
+            return Err(bad(
+                "Token inválido. Copie só o token do comando cloudflared",
+            ));
+        }
+        set_setting(&s, "tunnel_token", token)?;
+        restart = true;
+    }
+    if restart && c.tunnel.is_none() && setting(&s, "tunnel").as_deref() == Some("true") {
+        tokio::spawn(net::start_tunnel(s.clone()));
     }
     if let Some(on) = c.tunnel {
         set_setting(&s, "tunnel", &on.to_string())?;
@@ -1638,6 +1928,7 @@ mod tests {
             name: "Ana".into(),
             admin: false,
             can_upload: false,
+            can_torrent: false,
             blocked_genres: vec!["Terror".into()],
             blocked_collections: vec!["private".into()],
         }
@@ -1680,6 +1971,66 @@ mod tests {
                 .unwrap();
             assert_eq!(r.status().as_u16(), code);
         }
+    }
+    async fn try_setup(s: &AppState, token: Option<&str>) -> u16 {
+        let body =
+            serde_json::json!({"name":"Dono","password":"senha-bem-longa","setup_token":token});
+        router(s.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/setup")
+                    .header("host", "127.0.0.1:8096")
+                    .header("origin", "http://127.0.0.1:8096")
+                    .header("content-type", "application/json")
+                    .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5000))))
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+    #[tokio::test]
+    async fn loopback_creates_the_owner_only_when_trusted() {
+        let (_d, s) = fixture();
+        assert_eq!(
+            try_setup(&s, None).await,
+            200,
+            "desktop/terminal: loopback is the owner"
+        );
+    }
+    #[tokio::test]
+    async fn phone_server_requires_the_setup_key_even_on_loopback() {
+        // Android: any installed app can reach 127.0.0.1, so loopback proves nothing.
+        let (_d, mut s) = fixture();
+        s.trust_loopback = false;
+        assert_eq!(try_setup(&s, None).await, 403);
+        assert_eq!(try_setup(&s, Some("chave-errada")).await, 403);
+        let key = s.setup_token.clone();
+        assert_eq!(try_setup(&s, Some(&key)).await, 200);
+    }
+    #[test]
+    fn proxies_on_the_same_machine_are_not_the_owner() {
+        let (_d, s) = fixture();
+        let lo = SocketAddr::from(([127, 0, 0, 1], 5000));
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, "127.0.0.1:8096".parse().unwrap());
+        assert!(local_request(&s, &lo, &h));
+        h.insert(header::HOST, "localhost:8096".parse().unwrap());
+        assert!(local_request(&s, &lo, &h));
+        // tailscale serve: loopback connection, MagicDNS host.
+        let mut ts = HeaderMap::new();
+        ts.insert(header::HOST, "sonam.tail1234.ts.net".parse().unwrap());
+        assert!(!local_request(&s, &lo, &ts));
+        // Caddy/nginx keeping the Host but adding X-Forwarded-For.
+        h.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        assert!(!local_request(&s, &lo, &h));
+        let lan = SocketAddr::from(([192, 168, 0, 9], 5000));
+        let mut plain = HeaderMap::new();
+        plain.insert(header::HOST, "127.0.0.1:8096".parse().unwrap());
+        assert!(!local_request(&s, &lan, &plain));
     }
     #[test]
     fn raw_tokens_never_persist() {

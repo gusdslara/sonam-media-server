@@ -2152,15 +2152,22 @@ legend {
     gap: 5px;
     border-radius: 0;
     font-size: 8px;
-    width: 20%;
+    flex: 1 1 0;
+    min-width: 0;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .sidebar nav button.active {
     background: none;
     color: #426b39;
   }
-  .sidebar nav .nav-count {
+  .sidebar nav .nav-count,
+  .sidebar nav .nav-long {
     display: none;
+  }
+  .sidebar nav .nav-short {
+    display: inline;
   }
   .workspace {
     width: 100%;
@@ -4217,4 +4224,432 @@ legend {
 }
 .cloud-problem strong {
   font-weight: 600;
+}
+
+/* Segurança: aparelhos, senha e espaço (Fase 1) */
+.security-block {
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+}
+.security-block .subheading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.device-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.device-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 0;
+}
+.device-list li > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.device-list small {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+.pill {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--green);
+  background: #e6efe7;
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.meter {
+  height: 8px;
+  border-radius: 999px;
+  background: #eef1e9;
+  overflow: hidden;
+  margin: 4px 0 6px;
+}
+.meter span {
+  display: block;
+  height: 100%;
+  background: var(--green);
+  border-radius: inherit;
+  transition: width 0.3s ease;
+}
+.meter span.full {
+  background: #9c5546;
+}
+.skeleton.line {
+  height: 40px;
+  border-radius: 8px;
+  margin: 6px 0;
+  background: linear-gradient(90deg, #eef1e9, #f7f8f3, #eef1e9);
+  background-size: 200% 100%;
+  animation: pv-shimmer 1.2s infinite linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton.line {
+    animation: none;
+  }
+  .meter span {
+    transition: none;
+  }
+}
+.download-link {
+  color: inherit;
+  text-decoration: none;
+  margin: 18px 0 6px;
+  width: 100%;
+}
+.download-link:focus-visible,
+.device-list button:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+/* Bandeja de envios (Fase 2) */
+.upload-tray {
+  border: 1px solid var(--line);
+  background: #fbfcf8;
+  border-radius: 9px;
+  margin: 15px 0;
+  overflow: hidden;
+}
+.upload-tray header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 16px;
+  min-height: 48px;
+}
+.upload-tray header strong {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 550;
+}
+.upload-tray :global(.flip) {
+  transform: rotate(180deg);
+}
+.upload-tray ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 12px 8px 16px;
+  max-height: 260px;
+  overflow: auto;
+}
+.upload-tray li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  border-top: 1px solid var(--line);
+}
+.upload-tray li.error small {
+  color: #9c5546;
+}
+.upload-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.upload-name strong {
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.upload-name small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.upload-tray progress {
+  width: min(140px, 30%);
+  accent-color: var(--green);
+}
+.upload-tray .icon-button {
+  width: 40px;
+  height: 40px;
+}
+.upload-tray .icon-button:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+/* Endereço fixo (Fase 3) */
+.fixed-tunnel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 14px;
+  margin: 10px 0;
+}
+.fixed-tunnel summary {
+  cursor: pointer;
+  font-weight: 550;
+  font-size: 12px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+.fixed-tunnel summary:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+.fixed-tunnel .steps {
+  font-size: 12px;
+  line-height: 1.7;
+  padding-left: 18px;
+  margin: 4px 0 12px;
+}
+.fixed-tunnel code {
+  overflow-wrap: anywhere;
+}
+.tunnel-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+}
+.tunnel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Assistir junto (Fase 4) */
+.party-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-size: 12px;
+}
+.party-bar > span {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+}
+.party-bar small {
+  opacity: 0.7;
+}
+.code-input {
+  font-family: ui-monospace, monospace;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  font-size: 18px;
+}
+
+/* Neste aparelho (Fase 5) */
+.device-storage {
+  margin: 10px 0 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 560px;
+}
+.inline-select {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+.inline-select select {
+  min-height: 40px;
+  border: 1px solid #dfe4d8;
+  border-radius: 6px;
+  background: #fff;
+  padding: 0 10px;
+}
+.offline-list li > span:first-child {
+  flex: 1;
+}
+.offline-list progress {
+  flex-basis: 100%;
+  width: 100%;
+  accent-color: var(--green);
+}
+.offline-list .danger {
+  color: #9c5546;
+}
+.offline-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.offline-actions .icon-button {
+  width: 40px;
+  height: 40px;
+}
+.offline-player {
+  background: #101711;
+  color: #e3e8dc;
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 18px;
+}
+.offline-player header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.offline-player video,
+.offline-player img {
+  width: 100%;
+  max-height: 60vh;
+  background: #000;
+  border-radius: 6px;
+}
+.offline-player audio {
+  width: 100%;
+}
+.offline-standalone {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 30px 20px 60px;
+}
+.save-offline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon-button.saved {
+  color: var(--green);
+}
+
+.nav-short {
+  display: none;
+}
+
+/* Torrents (Fase 6) */
+.legal-note {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  max-width: 720px;
+  margin-bottom: 18px;
+}
+.legal-note p {
+  margin: 0;
+}
+.torrent-add {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 720px;
+  margin-bottom: 22px;
+}
+.torrent-add input:not([type='file']) {
+  font-family: ui-monospace, monospace;
+}
+.torrent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.file-button {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  margin: 0;
+}
+.file-button:focus-within {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+.torrent-list li > span:first-child {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  gap: 4px;
+}
+.torrent-list progress {
+  width: 100%;
+  accent-color: var(--green);
+}
+.torrent-list strong {
+  overflow-wrap: anywhere;
+}
+.ok-icon {
+  color: var(--green);
+}
+
+/* Lixeira e backup (Fase 7) */
+.trash-list .trash-name {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.trash-name > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.trash-name strong {
+  overflow-wrap: anywhere;
+}
+.backup-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-left: 20px;
+  margin: 12px 0 18px;
+}
+.backup-steps li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.backup-steps span {
+  color: var(--muted, #6f7a6c);
+}
+.path-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px 4px 4px 10px;
+  border-radius: 6px;
+  background: #eef1e9;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ok-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--green);
+}
+.empty-state.compact {
+  padding: 20px 0;
 }

@@ -48,6 +48,20 @@ final class Prefs {
     }
     static void setDataDir(Context c, File dir) { p(c).edit().putString("data", dir.getAbsolutePath()).apply(); }
 
+    /** Private key for creating the first account; kept in app-only preferences. */
+    static String setupToken(Context c) {
+        String t = p(c).getString("setup_token", null);
+        if (t == null) {
+            byte[] b = new byte[24];
+            new java.security.SecureRandom().nextBytes(b);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format("%02x", x));
+            t = sb.toString();
+            p(c).edit().putString("setup_token", t).apply();
+        }
+        return t;
+    }
+
     static boolean hasAllFilesAccess() {
         return Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager();
     }

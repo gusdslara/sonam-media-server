@@ -78,10 +78,11 @@ public final class ServerService extends Service {
         acquireLocks();
         watchNetwork();
         final File data = Prefs.dataDir(this);
+        final String setupToken = Prefs.setupToken(this);
         new Thread(() -> {
             String failure;
             if (!data.exists() && !data.mkdirs()) failure = "Não foi possível criar a pasta " + data;
-            else failure = ServerBridge.start(data.getAbsolutePath(), Prefs.PORT);
+            else failure = ServerBridge.start(data.getAbsolutePath(), Prefs.PORT, setupToken);
             if (failure == null) name = fetchName();
             final String result = failure;
             main.post(() -> {

@@ -5,14 +5,14 @@
 //! macOS Finder, GNOME/KDE file managers, davfs2, rclone and most mobile file
 //! managers mount it natively.
 use crate::USER_COLS;
-use crate::{authenticate, digest, error, id, now, sniff, throttle, user_row, AppState, User};
+use crate::{AppState, User, authenticate, digest, error, id, now, sniff, throttle, user_row};
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::{
+    Json,
     body::Body,
     extract::{ConnectInfo, Query, Request, State},
-    http::{header, HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
-    Json,
 };
 use base64::Engine;
 use rusqlite::params;
@@ -350,6 +350,17 @@ pub(crate) async fn dav(
                 "As pastas Fotos, Músicas, Vídeos e Arquivos fazem parte da unidade e não podem ser removidas ou renomeadas",
             )
             .into_response();
+        }
+    }
+    if req.method() == Method::PUT {
+        let incoming = req
+            .headers()
+            .get(axum::http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        if let Err(e) = crate::storage::check_room(&s, &user, incoming) {
+            return e.into_response();
         }
     }
     let response = s.dav.handle(req).await;
@@ -711,7 +722,7 @@ pub(crate) async fn list(
 }
 
 /// Free / total bytes of the volume holding the drive (best effort).
-fn free_space(path: &Path) -> (Option<u64>, Option<u64>) {
+pub(crate) fn free_space(path: &Path) -> (Option<u64>, Option<u64>) {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

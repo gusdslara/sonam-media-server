@@ -2,9 +2,9 @@
 //! process, so an old phone can host the library while a foreground service
 //! keeps the process alive.
 use jni::{
-    objects::{JClass, JString},
-    sys::{jboolean, jint, jstring, JNI_FALSE, JNI_TRUE},
     JNIEnv,
+    objects::{JClass, JString},
+    sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jstring},
 };
 use std::{
     path::PathBuf,
@@ -20,12 +20,18 @@ struct Running {
 
 static SERVER: Mutex<Option<Running>> = Mutex::new(None);
 
-fn start(data: PathBuf, port: u16) -> Result<(), String> {
+fn start(data: PathBuf, port: u16, setup_token: Option<String>) -> Result<(), String> {
     let mut slot = SERVER.lock().map_err(|_| "estado interno inválido")?;
     if slot.as_ref().is_some_and(|r| !r.thread.is_finished()) {
         return Ok(());
     }
-    let state = sonam_server::state(data).map_err(|e| e.to_string())?;
+    // Any app on the phone can reach 127.0.0.1: the first account always needs
+    // the key, which only this app knows (it hands it to its own WebView).
+    let opts = sonam_server::Options {
+        trust_loopback: false,
+        setup_token,
+    };
+    let state = sonam_server::state_with(data, opts).map_err(|e| e.to_string())?;
     // Bind on the caller's thread so "port in use" is reported to the UI.
     let listener = std::net::TcpListener::bind(("0.0.0.0", port))
         .map_err(|e| format!("Porta {port} indisponível: {e}"))?;
@@ -85,29 +91,31 @@ fn message(env: &mut JNIEnv, text: Option<String>) -> jstring {
 }
 
 /// Returns `null` on success or a human readable error.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_sonam_server_ServerBridge_start(
     mut env: JNIEnv,
     _class: JClass,
     data: JString,
     port: jint,
+    setup_token: JString,
 ) -> jstring {
     let data: String = match env.get_string(&data) {
         Ok(s) => s.into(),
         Err(_) => return message(&mut env, Some("Pasta de dados inválida".into())),
     };
+    let token: Option<String> = env.get_string(&setup_token).ok().map(Into::into);
     let port = u16::try_from(port).unwrap_or(8096);
-    let result = std::panic::catch_unwind(|| start(PathBuf::from(data), port))
+    let result = std::panic::catch_unwind(|| start(PathBuf::from(data), port, token))
         .unwrap_or_else(|_| Err("Falha inesperada ao iniciar o servidor".into()));
     message(&mut env, result.err())
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_sonam_server_ServerBridge_stop(_env: JNIEnv, _class: JClass) {
     let _ = std::panic::catch_unwind(stop);
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_sonam_server_ServerBridge_isRunning(
     _env: JNIEnv,
     _class: JClass,
@@ -116,11 +124,7 @@ pub extern "system" fn Java_org_sonam_server_ServerBridge_isRunning(
         .lock()
         .map(|s| s.as_ref().is_some_and(|r| !r.thread.is_finished()))
         .unwrap_or(false);
-    if running {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
+    if running { JNI_TRUE } else { JNI_FALSE }
 }
 
 #[cfg(test)]
@@ -143,8 +147,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hs-android-{}", std::process::id()));
         let port = 18099;
         for round in 0..2 {
-            assert_eq!(start(dir.clone(), port), Ok(()), "round {round}");
-            assert_eq!(start(dir.clone(), port), Ok(()), "second start is a no-op");
+            assert_eq!(start(dir.clone(), port, None), Ok(()), "round {round}");
+            assert_eq!(
+                start(dir.clone(), port, None),
+                Ok(()),
+                "second start is a no-op"
+            );
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut body = None;
             while body.is_none() && Instant::now() < deadline {
