@@ -52,7 +52,11 @@ function fakeServer(files: Record<string, Uint8Array>) {
   return { fetcher, fail, calls: () => calls };
 }
 
-const bytes = (n: number) => Uint8Array.from({ length: n }, (_, i) => i % 251);
+const bytes = (n: number) => {
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) out[i] = i % 251;
+  return out;
+};
 const media = (id: string, size: number, version = 'v1') => ({
   id,
   name: id + '.mp4',
@@ -78,7 +82,9 @@ describe('OfflineLibrary', () => {
     expect(await lib.url('a', 'v1')).toBe('blob:1');
     const parts = await (lib as unknown as { backend: Backend }).backend.parts('a');
     const joined = new Uint8Array(await new Blob(parts).arrayBuffer());
-    expect(joined).toEqual(data);
+    expect(joined.length).toBe(data.length);
+    // toEqual walks 16 million elements one by one; this is the same check, natively.
+    expect(Buffer.compare(joined, data)).toBe(0);
   });
 
   it('uses the stream when the server has a newer version', async () => {

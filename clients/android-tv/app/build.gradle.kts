@@ -23,7 +23,7 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     namespace = "org.sonam.tv"
     compileSdk = 36
-    defaultConfig { applicationId = "org.sonam.tv"; minSdk = 23; targetSdk = 35; versionCode = 3; versionName = "0.1.2" }
+    defaultConfig { applicationId = "org.sonam.tv"; minSdk = 23; targetSdk = 35; versionCode = 4; versionName = "0.2.0" }
 }
 
 // Atualização automática por apps.gustavolara.pro (módulo vendorizado ../gl-updater)
