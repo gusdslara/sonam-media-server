@@ -743,7 +743,7 @@ pub(crate) fn free_space(path: &Path) -> (Option<u64>, Option<u64>) {
     {
         use std::os::windows::ffi::OsStrExt;
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn GetDiskFreeSpaceExW(
                 dir: *const u16,
                 free_to_caller: *mut u64,
