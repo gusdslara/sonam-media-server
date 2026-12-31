@@ -27,8 +27,8 @@ android {
         applicationId = "org.sonam.server"
         minSdk = 24 // network interface APIs used by the Rust server
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.2.0"
+        versionCode = 5
+        versionName = "0.2.1"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     buildTypes {
