@@ -9,7 +9,7 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    MARKETING_VERSION: "0.2.0"
+    MARKETING_VERSION: "0.2.1"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
 targets:
@@ -30,6 +30,18 @@ targets:
         SUPPORTS_MACCATALYST: "NO"
         ENABLE_BITCODE: "NO"
         DEVELOPMENT_TEAM: ""
+  SonamUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: SonamUITests
+    dependencies:
+      - target: Sonam
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: org.sonam.ios.uitests
 schemes:
   Sonam:
     build:
@@ -37,6 +49,10 @@ schemes:
         Sonam: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - SonamUITests
     profile:
       config: Release
     analyze:

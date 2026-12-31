@@ -30,6 +30,29 @@ jobs:
       - name: Gerar Sonam.xcodeproj
         run: xcodegen generate
 
+      - name: Testar o aviso de versão nova no simulador
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/gl/nova/v1/sonam /tmp/gl/igual/v1/sonam /tmp/gl-shots
+          echo '{"version":"9.9.9","notes":"Notas de teste.","url":"http://localhost:8099/nova/Sonam.ipa"}' > /tmp/gl/nova/v1/sonam/ios.json
+          V=$(sed -n 's/.*MARKETING_VERSION: "\(.*\)"/\1/p' project.yml)
+          echo "{\"version\":\"$V\",\"url\":\"http://localhost:8099/igual/Sonam.ipa\"}" > /tmp/gl/igual/v1/sonam/ios.json
+          # O app pede /v1/... na raiz do endereço: um servidor por caso.
+          python3 -m http.server 8099 --directory /tmp/gl/nova > /tmp/gl/nova.log 2>&1 &
+          python3 -m http.server 8098 --directory /tmp/gl/igual > /tmp/gl/igual.log 2>&1 &
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c "import json,sys;print(next(d['udid'] for r,v in json.load(sys.stdin)['devices'].items() if 'iOS' in r for d in v if d['name'].startswith('iPhone')))")
+          xcodebuild test -project Sonam.xcodeproj -scheme Sonam -destination "id=$DEVICE" \
+            -derivedDataPath build/Test CODE_SIGNING_ALLOWED=NO | tail -60
+          grep -c ios.json /tmp/gl/igual.log
+
+      - name: Capturas do teste
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capturas-aviso
+          path: /tmp/gl-shots
+          if-no-files-found: ignore
+
       - name: Compilar (Release, iphoneos, sem assinatura)
         run: |
           set -o pipefail
